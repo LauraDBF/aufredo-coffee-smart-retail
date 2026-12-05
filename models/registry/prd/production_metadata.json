@@ -1,0 +1,10 @@
+{
+    "model_name": "Prophet",
+    "run_id": 5,
+    "metrics": {
+        "r2": -0.0201,
+        "mae": 157.3,
+        "rmse": 193.78
+    },
+    "promoted_at": "2026-12-05 17:03:38"
+}

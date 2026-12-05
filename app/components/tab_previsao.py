@@ -3,8 +3,10 @@ import plotly.graph_objects as go
 import plotly.express as px
 import pandas as pd
 import numpy as np
+import sqlite3
 from src.data_loader import load_real_data, prepare_features_for_model
 from src.model_trainer import backtest_model
+from src.observability_db import init_db, DB_PATH
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -17,51 +19,45 @@ def render():
         st.warning("Sem dados.")
         return
 
+    # --- NOVO: RECUPERANDO A VERSÃO DO MODELO EM PRODUÇÃO ---
+    init_db() # Garante que a tabela existe
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        query_prod = "SELECT * FROM training_runs WHERE status = 'production' ORDER BY timestamp DESC LIMIT 1"
+        df_prod = pd.read_sql_query(query_prod, conn)
+        
+        if not df_prod.empty:
+            prod = df_prod.iloc[0]
+            # Formatando a data (que vem como string do SQLite)
+            data_treino = str(prod['timestamp'])[:10] 
+            st.info(f"🤖 **Modelo em Produção:** {prod['model_name']} | **Data do Treino:** {data_treino} | **R²:** {prod['r2']}")
+        else:
+            st.warning("⚠️ **Modelo em Produção:** Nenhum modelo promovido no banco. Usando o modelo padrão em disco (.pkl).")
+    except Exception as e:
+        st.warning(f"Erro ao buscar modelo em produção: {e}")
+    finally:
+        conn.close()
+    # --------------------------------------------------------
+
     # --- PARTE 1: BACKTESTING ---
     st.subheader("🎯 Validação do Modelo (Backtesting)")
     st.markdown("O modelo é treinado no passado (80% dos dados) e testado no futuro (20% dos dados).")
     
     with st.container(border=True):
-        df_bt = prepare_features_for_model(df)
+        # 1. Roda o backtest passando o dataframe BRUTO (com a coluna 'date')
+        df_resultado_bt, metricas_bt = backtest_model(df, target_col='money', test_size=0.2)
         
-        # 1. Removemos colunas de data para o XGBoost não quebrar
-        colunas_para_remover = ['date', 'datetime', 'Data']
-        df_bt = df_bt.drop(columns=[c for c in colunas_para_remover if c in df_bt.columns])
-            
-        # 2. Roda o modelo
-        df_resultado_bt, metricas_bt = backtest_model(df_bt, target_col='money', test_size=0.2)
+        # 2. Verifica se o modelo em produção é Prophet para ajustar a visualização
+        is_prophet = 'prod_metadata' in st.session_state and st.session_state.prod_metadata.get('model_name') == 'Prophet'
         
-        # 3. Inteligência para cruzar as datas corretamente (Backtesting detalhado)
-        qtd_resultados = len(df_resultado_bt)
-        
-        if 'datetime' in df.columns:
-            datas_teste = df['datetime'].tail(qtd_resultados).values
-            datas_completas = df['datetime']
-        else:
-            datas_teste = df['date'].tail(qtd_resultados).values
-            datas_completas = df['date']
-            
-        df_bt_plot = pd.DataFrame({
-            'Data': datas_teste,
-            'Real': df_resultado_bt['Real'].values,
-            'Previsto': df_resultado_bt['Previsto'].values
-        })
-        
-        df_bt_plot['Data'] = pd.to_datetime(df_bt_plot['Data'])
-        
-        # --- NOVO: GRÁFICO DE VISÃO COMPLETA (TREINO x TESTE) ---
-        st.markdown("#### Visão Geral do Treinamento e Teste")
-        
-        # Agrupando o dataset COMPLETO por dia operacional (corte às 22h -> subtrai 4h)
+        # 3. Prepara os dados para o gráfico de visão geral (sempre agrupando por dia)
+        datas_completas = df['date'] if 'date' in df.columns else df['datetime']
         df_geral = pd.DataFrame({
             'Data': pd.to_datetime(datas_completas),
-            'Real': df_bt['money'] if 'money' in df_bt.columns else df['money'] # Fallback caso o target suma
+            'Real': df['money']
         })
         
-        # O target 'money' foi usado para treinar, vamos garantir que ele está no df_geral
-        if 'Real' not in df_geral.columns:
-            df_geral['Real'] = df['money']
-            
+        # Ajuste do dia operacional (fechamento às 22h -> subtrai 4h)
         df_geral['Data_Ajustada'] = df_geral['Data'] - pd.Timedelta(hours=4)
         df_geral['Data_Dia'] = df_geral['Data_Ajustada'].dt.date
         df_geral_diario = df_geral.groupby('Data_Dia')['Real'].sum().reset_index()
@@ -71,22 +67,24 @@ def render():
         index_corte = int(len(df_geral_diario) * 0.8)
         data_corte = df_geral_diario['Data_Dia'].iloc[index_corte]
         
+        # --- GRÁFICO DE VISÃO COMPLETA (TREINO x TESTE) ---
+        st.markdown("#### Visão Geral do Treinamento e Teste")
         fig_geral = go.Figure()
         
         # Linha de dados reais completos
         fig_geral.add_trace(go.Scatter(
             x=df_geral_diario['Data_Dia'], y=df_geral_diario['Real'], 
             mode='lines', name='Faturamento Real', 
-            line=dict(color='#D3D3D3', width=2) # Cinza para dar destaque à previsão depois
+            line=dict(color='#D3D3D3', width=2)
         ))
         
-        # Adicionando a linha vertical de corte
+        # Linha vertical de corte
         fig_geral.add_vline(
             x=data_corte, line_width=2, line_dash="dash", line_color="#6F4E37",
             annotation_text="Início do Teste (20%)", annotation_position="top right"
         )
         
-        # Destacando a parte que foi testada no gráfico geral
+        # Destacando a parte testada
         df_teste_diario = df_geral_diario[df_geral_diario['Data_Dia'] >= data_corte]
         fig_geral.add_trace(go.Scatter(
             x=df_teste_diario['Data_Dia'], y=df_teste_diario['Real'], 
@@ -102,43 +100,60 @@ def render():
             margin=dict(l=20, r=20, t=40, b=20),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
         )
-        st.plotly_chart(fig_geral, width='stretch')
+        st.plotly_chart(fig_geral, use_container_width=True)
         
         st.divider()
 
-        # --- GRÁFICO DE BACKTESTING DETALHADO (O que já existia) ---
+        # --- GRÁFICO DE BACKTESTING DETALHADO ---
         st.markdown("#### Detalhamento do Backtesting (Período de Teste)")
         
-        df_bt_plot['Data_Ajustada'] = df_bt_plot['Data'] - pd.Timedelta(hours=4)
-        df_bt_plot['Data_Dia'] = df_bt_plot['Data_Ajustada'].dt.date
-        df_bt_plot_agrupado = df_bt_plot.groupby('Data_Dia')[['Real', 'Previsto']].sum().reset_index()
+        # Se for Prophet, o df_resultado_bt já vem agrupado por dia. Se for XGBoost, precisamos agrupar.
+        if not is_prophet:
+            df_resultado_bt['Data_Ajustada'] = pd.to_datetime(df_resultado_bt['Data']) - pd.Timedelta(hours=4)
+            df_resultado_bt['Data_Dia'] = df_resultado_bt['Data_Ajustada'].dt.date
+            df_bt_plot_agrupado = df_resultado_bt.groupby('Data_Dia')[['Real', 'Previsto']].sum().reset_index()
+            df_bt_plot_agrupado['Data_Dia'] = pd.to_datetime(df_bt_plot_agrupado['Data_Dia'])
+            x_plot = df_bt_plot_agrupado['Data_Dia']
+            y_real = df_bt_plot_agrupado['Real']
+            y_prev = df_bt_plot_agrupado['Previsto']
+        else:
+            # Prophet já está agrupado
+            df_resultado_bt['Data'] = pd.to_datetime(df_resultado_bt['Data'])
+            x_plot = df_resultado_bt['Data']
+            y_real = df_resultado_bt['Real']
+            y_prev = df_resultado_bt['Previsto']
         
         fig_bt = go.Figure()
-        fig_bt.add_trace(go.Scatter(x=df_bt_plot_agrupado['Data_Dia'], y=df_bt_plot_agrupado['Real'], mode='lines', name='Real (Histórico)', line=dict(color='#6F4E37', width=2)))
-        fig_bt.add_trace(go.Scatter(x=df_bt_plot_agrupado['Data_Dia'], y=df_bt_plot_agrupado['Previsto'], mode='lines', name='Previsto pelo Modelo', line=dict(color='#D2B48C', width=2, dash='dot')))
+        fig_bt.add_trace(go.Scatter(x=x_plot, y=y_real, mode='lines', name='Real (Histórico)', line=dict(color='#6F4E37', width=2)))
+        fig_bt.add_trace(go.Scatter(x=x_plot, y=y_prev, mode='lines', name='Previsto pelo Modelo', line=dict(color='#D2B48C', width=2, dash='dot')))
         
-        fig_bt.update_layout(template="plotly_white", title="Backtesting: O que aconteceu vs O que o modelo previu", hovermode="x unified", yaxis_title="Faturamento (R$)")
-        st.plotly_chart(fig_bt, width='stretch')
+        fig_bt.update_layout(template="plotly_white", title=f"Backtesting: Real vs Previsto ({'Prophet' if is_prophet else 'XGBoost'})", hovermode="x unified", yaxis_title="Faturamento (R$)")
+        st.plotly_chart(fig_bt, use_container_width=True)
         
-        # Tabela de Dados Brutos com Insight
+        # Tabela de Dados Brutos
         with st.expander("Ver dados brutos (Backtesting)"):
-            st.info("💡 **Insight:** Diferente do gráfico acima (que agrupa o faturamento total do dia), esta tabela mostra a **previsão transação a transação**. Ou seja, o modelo previu um valor específico para cada compra individual no histórico real.")
+            st.info("💡 **Insight:** A granularidade desta tabela segue o modelo em produção. Para Prophet, os dados são **diários** (faturamento total do dia). Para XGBoost, são **transação a transação**.")
             
-            df_bt_display = df_bt_plot.copy()
-            df_bt_display['Data'] = df_bt_display['Data'].dt.strftime('%d/%m/%Y %H:%M:%S')
+            df_bt_display = df_resultado_bt.copy()
+            # Formata a data dependendo da granularidade
+            if is_prophet:
+                df_bt_display['Data'] = pd.to_datetime(df_bt_display['Data']).dt.strftime('%d/%m/%Y')
+            else:
+                df_bt_display['Data'] = pd.to_datetime(df_bt_display['Data']).dt.strftime('%d/%m/%Y %H:%M:%S')
+                
             df_bt_display = df_bt_display.sort_values('Data')
             
             df_bt_display = df_bt_display[['Data', 'Real', 'Previsto']].rename(columns={
                 'Real': 'Venda Real (R$)', 
-                'Previsto': 'Venda Prevista pelo Modelo (R$)'
+                'Previsto': 'Venda Prevista (R$)'
             })
             
             st.dataframe(
                 df_bt_display.style.format({
                     "Venda Real (R$)": "R$ {:.2f}", 
-                    "Venda Prevista pelo Modelo (R$)": "R$ {:.2f}"
+                    "Venda Prevista (R$)": "R$ {:.2f}"
                 }), 
-                width='stretch',
+                use_container_width=True,
                 hide_index=True
             )
         
@@ -185,7 +200,12 @@ def render():
         
         # Criando dataframe de previsão para o Raw Data
         df_previsao_raw = pd.DataFrame({'Data': datas_futuras, 'Faturamento_Previsto': previsao})
-        
+
+        # NOVO: Se estiver gerando o de 30 dias, salva no session_state
+        if dias == 30:
+            st.session_state['previsao_30d_df'] = df_previsao_raw
+    
+
         return fig, sum(previsao), df_previsao_raw
 
     # --- GRÁFICOS DE CONTEXTO: TENDÊNCIA E SAZONALIDADE ---
@@ -288,6 +308,9 @@ def render():
                 
             st.metric("Faturamento Previsto (30d)", f"R$ {total_30:,.2f}")
             
+            # --- NOVO: SALVA O TOTAL NO SESSION_STATE PARA A ABA TRIBUTÁRIO ---
+            st.session_state['faturamento_previsto_30d'] = total_30
+            
             # INSIGHT DINÂMICO: 30 DIAS
             media_30d_historica = df_diario['money'].tail(30).sum()
             variacao_30d = ((total_30 - media_30d_historica) / media_30d_historica) * 100
@@ -296,9 +319,10 @@ def render():
             else:
                 st.warning(f"💡 **Insight:** Projeção de cautela. O próximo mês deve faturar **{abs(variacao_30d):.1f}% a menos** que o mês atual.")
 
-    # --- PARTE 3: IMPACTO TRIBUTÁRIO ---
+    # --- PARTE 3: IMPACTO TRIBUTÁRIO (MANTIDO, MAS COM LINK PARA A ABA TRIBUTÁRIO) ---
     st.divider()
     st.subheader("💰 Estimativa de Impacto Tributário")
+    st.info("💡 Para uma simulação mais completa, acesse a aba **💰 Tributário** no menu lateral. O valor previsto de 30 dias já foi preenchido automaticamente por lá!")
     
     with st.container(border=True):
         aliquota = st.slider("Ajuste a Alíquota Média de Imposto (%)", min_value=1.0, max_value=30.0, value=12.0, step=0.5) / 100
