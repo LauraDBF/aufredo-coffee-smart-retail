@@ -50,7 +50,7 @@ def render():
             color_discrete_sequence=['#D9534F', '#5CB85C']
         )
         fig.update_layout(template="plotly_white", legend_title_text='')
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
 
     st.divider()
 

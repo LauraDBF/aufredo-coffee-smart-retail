@@ -219,7 +219,9 @@ def train_and_compare_models(df_raw: pd.DataFrame, target_col: str = 'money', mo
             rmse = np.sqrt(mean_squared_error(y_test, preds))
             r2 = r2_score(y_test, preds)
             
-            results[model_name] = {'MAE': round(mae, 2), 'RMSE': round(rmse, 2), 'R²': round(r2, 4)}
+            # Calcula Métricas
+            metricas = calcular_metricas_completas(y_test, preds)
+            results[model_name] = metricas
             trained_models[model_name] = model
             
             # >>> INSERE O HORÁRIO LOCAL (DO SISTEMA) NO BANCO <<<
@@ -286,4 +288,28 @@ def predict_stock(demand_forecast: float, lead_time_days: int, safety_stock: flo
         "demand_forecast": demand_forecast,
         "safety_stock": safety_stock,
         "alert": demand_forecast < reorder_point
+    }
+
+def calcular_metricas_completas(y_true, y_pred):
+    """Calcula um conjunto abrangente de métricas de regressão."""
+    import numpy as np
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score, mean_absolute_percentage_error
+    
+    mae = mean_absolute_error(y_true, y_pred)
+    rmse = np.sqrt(mean_squared_error(y_true, y_pred))
+    r2 = r2_score(y_true, y_pred)
+    
+    # MAPE (evita divisão por zero adicionando um epsilon)
+    epsilon = 1e-10
+    mape = np.mean(np.abs((y_true - y_pred) / (y_true + epsilon))) * 100
+    
+    # Erro Médio (Viés)
+    erro_medio = np.mean(y_pred - y_true)
+    
+    return {
+        "MAE": round(mae, 2),
+        "RMSE": round(rmse, 2),
+        "R²": round(r2, 4),
+        "MAPE (%)": round(mape, 2),
+        "Viés (R$)": round(erro_medio, 2)
     }

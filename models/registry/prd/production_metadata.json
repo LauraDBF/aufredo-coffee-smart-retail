@@ -1,10 +1,10 @@
 {
-    "model_name": "Prophet",
-    "run_id": 5,
+    "model_name": "Random Forest",
+    "run_id": 11,
     "metrics": {
-        "r2": -0.0201,
-        "mae": 157.3,
-        "rmse": 193.78
+        "r2": -0.6368,
+        "mae": 191.46,
+        "rmse": 245.47
     },
-    "promoted_at": "2026-12-05 17:03:38"
+    "promoted_at": "2026-12-05 18:13:48"
 }
