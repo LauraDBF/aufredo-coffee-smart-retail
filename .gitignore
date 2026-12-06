@@ -1,4 +1,27 @@
-#Escopo da Descrição do CASE:
-Descrição_CASE.md
-.venv
-logo-cafeteria-Aufredo.png
+# --- Ambiente Virtual e Cache do Python ---
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# --- Streamlit ---
+.streamlit/secrets.toml
+
+# --- Banco de Dados Local e Dados Brutos Pesados ---
+# (O ideal é não versionar o banco SQLite, pois ele muda a cada treino)
+data/local_db/*.db
+data/local_db/*.sqlite
+data/local_db/*.sqlite3
+
+# --- Modelos Treinados (Pesados e Binários) ---
+# Você não deve subir os .pkl para o GitHub. Eles devem ser gerados.
+models/registry/**/*.pkl
+models/registry/**/*.json
+
+# --- Arquivos Temporários e de Sistema ---
+.DS_Store
+Thumbs.db
+*.log

@@ -39,10 +39,10 @@ def render():
                 template="plotly_white", color_discrete_sequence=["#6F4E37"]
             )
             fig_dias.update_layout(yaxis_title=None, xaxis_title=None)
-            st.plotly_chart(fig_dias, use_container_width=True)
+            st.plotly_chart(fig_dias, width='stretch')
             
             with st.expander("Ver dados brutos (Dias)"):
-                st.dataframe(vendas_dia[['dia_pt', 'money']], use_container_width=True)
+                st.dataframe(vendas_dia[['dia_pt', 'money']], width='stretch')
             
             # Insight Dinâmico
             dia_top = vendas_dia.loc[vendas_dia['money'].idxmax()]
@@ -62,10 +62,10 @@ def render():
                 color_continuous_scale="Oranges"
             )
             fig_heat.update_layout(yaxis_title=None, xaxis_title=None)
-            st.plotly_chart(fig_heat, use_container_width=True)
+            st.plotly_chart(fig_heat, width='stretch')
             
             with st.expander("Ver dados brutos (Heatmap)"):
-                st.dataframe(pivot, use_container_width=True)
+                st.dataframe(pivot, width='stretch')
             
             # Insight Dinâmico (Encontra o bloco mais escuro do Heatmap)
             max_idx = pivot.stack().idxmax()
@@ -94,10 +94,10 @@ def render():
             template="plotly_white",
             color_discrete_sequence=paleta_cafes
         )
-        st.plotly_chart(fig_evolucao, use_container_width=True)
+        st.plotly_chart(fig_evolucao, width='stretch')
         
         with st.expander("Ver dados brutos (Top 5 Mensal)"):
-            st.dataframe(evolucao_top5, use_container_width=True)
+            st.dataframe(evolucao_top5, width='stretch')
         
         # Insight Dinâmico
         ultimo_mes = df['month_year'].max()
@@ -128,10 +128,10 @@ def render():
         fig_pico.update_traces(texttemplate='%{text}h', textposition='outside')
         fig_pico.update_yaxes(dtick=1, title=None)
         fig_pico.update_layout(xaxis_title=None)
-        st.plotly_chart(fig_pico, use_container_width=True)
+        st.plotly_chart(fig_pico, width='stretch')
         
         with st.expander("Ver dados brutos (Pico por Mês)"):
-            st.dataframe(pico_max, use_container_width=True)
+            st.dataframe(pico_max, width='stretch')
             
         # Insight Dinâmico
         primeiro_pico = pico_max.iloc[0]

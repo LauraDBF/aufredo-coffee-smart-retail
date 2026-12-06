@@ -1,0 +1,10 @@
+{
+    "model_name": "Random Forest",
+    "run_id": 27,
+    "metrics": {
+        "r2": 0.1833,
+        "mae": 127.49,
+        "rmse": 161.54
+    },
+    "promoted_at": "2026-12-06 14:10:45"
+}

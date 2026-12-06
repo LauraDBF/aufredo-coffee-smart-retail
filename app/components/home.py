@@ -53,9 +53,9 @@ def render():
             color_discrete_sequence=["#6F4E37"]
         )
         fig_line.update_layout(yaxis_title=None, xaxis_title=None)
-        st.plotly_chart(fig_line, use_container_width=True)
+        st.plotly_chart(fig_line, width='stretch')
         with st.expander("Ver dados brutos (Diário)"):
-            st.dataframe(df_diario, use_container_width=True)
+            st.dataframe(df_diario, width='stretch')
         
         # Insight Dinâmico
         dia_maior = df_diario.loc[df_diario['money'].idxmax()]
@@ -74,7 +74,7 @@ def render():
                 template="plotly_white", color_discrete_sequence=["#A67B5B"]
             )
             fig_bar.update_layout(yaxis={'categoryorder':'total ascending'}, yaxis_title=None, xaxis_title=None)
-            st.plotly_chart(fig_bar, use_container_width=True)
+            st.plotly_chart(fig_bar, width='stretch')
             
             top1 = top_cafes.iloc[0]
             st.success(f"💡 **Insight:** O **{top1['coffee_name']}** é o queridinho, com {top1['quantidade']} vendas no período.")
@@ -89,7 +89,7 @@ def render():
                 template="plotly_white", color_discrete_sequence=["#D2B48C"]
             )
             fig_hour.update_layout(yaxis_title=None, xaxis_title=None)
-            st.plotly_chart(fig_hour, use_container_width=True)
+            st.plotly_chart(fig_hour, width='stretch')
             
             hora_top = vendas_hora.loc[vendas_hora['transacoes'].idxmax()]
             st.success(f"💡 **Insight:** O pico de movimento acontece às **{hora_top['hour']}h**, com {hora_top['transacoes']} transações.")
@@ -121,7 +121,7 @@ def render():
                 )
 
         fig_pie.update_layout(template="plotly_white", showlegend=False, margin=dict(l=50, r=100, t=50, b=50))
-        st.plotly_chart(fig_pie, use_container_width=True)
+        st.plotly_chart(fig_pie, width='stretch')
         
         pct_card = (pagamento_counts[pagamento_counts['Metodo'] == 'Card']['Quantidade'].values[0] / total) * 100
         st.success(f"💡 **Insight:** A esmagadora maioria (**{pct_card:.1f}%**) das transações é feita via cartão. O dinheiro em espécie é raro.")
@@ -146,7 +146,7 @@ def render():
                 st.write("**Top 5 Clientes (Gasto Total)**")
                 st.dataframe(
                     df_top[['card', 'Total_Gasto']].style.format({"Total_Gasto": "R$ {:.2f}"}),
-                    hide_index=True, use_container_width=True
+                    hide_index=True, width='stretch'
                 )
                 
             with col_cli2:
@@ -179,7 +179,7 @@ def render():
                         ticktext=cafes_top_sorted['coffee_name']
                     )
                 )
-                st.plotly_chart(fig_cafes_top, use_container_width=True)
+                st.plotly_chart(fig_cafes_top, width='stretch')
                 
             with col_cli3:
                 st.write("**Horário de Compra**")
@@ -188,7 +188,7 @@ def render():
                     template="plotly_white", color_discrete_sequence=["#C19A6B"]
                 )
                 fig_hora_top.update_layout(yaxis_title=None, xaxis_title=None, showlegend=False, height=250)
-                st.plotly_chart(fig_hora_top, use_container_width=True)
+                st.plotly_chart(fig_hora_top, width='stretch')
                 
             # Insight dos VIPs
             cafe_vip = cafes_top.iloc[0]['coffee_name']

@@ -54,7 +54,7 @@ def render():
                 'Ponto de Pedido': '{:.0f}',
                 'Estoque Segurança': '{:.0f}'
             }), 
-            use_container_width=True
+            width='stretch'
         )
     
     # --- Alertas de Log (P1.9) ---
