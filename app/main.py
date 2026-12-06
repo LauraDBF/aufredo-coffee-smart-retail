@@ -6,7 +6,7 @@ import json
 import joblib
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-st.set_page_config(page_title="Auredo Coffee Smart Retail", layout="wide")
+st.set_page_config(page_title="Aufredo Coffee Smart Retail", layout="wide")
 
 # Adiciona a Logo
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

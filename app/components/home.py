@@ -7,7 +7,7 @@ from src.data_loader import load_real_data
 from src.customer_analysis import get_top_clients_and_habits
 
 def render():
-    st.title("☕ Auredo Coffee — Visão Geral")
+    st.title("☕ Aufredo Coffee — Visão Geral")
     st.markdown("Análise exploratória e monitoramento de vendas baseados nos dados reais.")
     st.divider()
 

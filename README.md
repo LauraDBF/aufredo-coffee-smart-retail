@@ -1,151 +1,110 @@
-# ☕ Auredo Coffee — Smart Retail & Operations Copilot
+# ☕ Aufredo Coffee — Smart Retail & Operations Copilot
 
-O objetivo deste projeto é fornecer um MVP (Minimum Viable Product) robusto para auxiliar nas operações da cafeteria **Auredo**. A solução engloba previsão de vendas, gestão inteligente de estoque, alertas automatizados e análise de impacto tributário, tudo orquestrado por uma interface web interativa.
+O objetivo deste projeto é fornecer um MVP robusto para auxiliar nas operações da cafeteria **Aufredo**. A solução engloba previsão de vendas, gestão inteligente de estoque, alertas automatizados e governança de modelos de IA, tudo orquestrado por uma interface web interativa.
 
 ## 🏗️ Arquitetura do Sistema
 
-A arquitetura foi desenhada para ser modular e resiliente, separando a ingestão, o processamento de dados (ETL), a modelagem e a visualização.
-
-![Arquitetura do Projeto](Arquitetura_Sales_Coffee.drawio)
+A arquitetura foi desenhada para ser modular e resiliente, separando a ingestão, o processamento de dados (ETL), a modelagem e a governança de modelos (MLOps).
 
 O fluxo de dados segue as seguintes etapas:
 
 1. **Fonte**: Dados brutos em CSV (`data/raw/index_1.csv`).
-2. **Ingestão**: Scripts Python (`src/mock_ingestion.py`) simulam a chegada de novos dados ou realizam a ingestão real.
-3. **Armazenamento**: 
-   - *DEV*: Banco SQLite local (`data/local_db/coffee_sales.db`).
-   - *PRD*: PostgreSQL / BigQuery (preparado para escalar).
-4. **Processamento**: O pipeline (`src/pipeline.py`) limpa os dados (duplicatas, outliers) e orquestra o treinamento dos modelos via `src/model_trainer.py`.
-5. **Consumo**: Dashboard interativo em Streamlit (`app/main.py`), contendo as abas operacionais.
-6. **Monitoramento**: Implementação de rastreamento de experimentos (ex: MLflow) e gráficos de saúde do modelo.
+2. **Ingestão**: Scripts Python (`src/data_loader.py`) realizam a limpeza e feature engineering.
+3. **Armazenamento**:
+    * _DEV_: Banco SQLite local (`data/local_db/model_observability.db`).
+    * _PRD_: Preparado para escalar para PostgreSQL/BigQuery.
+4. **Processamento**: O pipeline (`src/model_trainer.py`) treina múltiplos modelos usando o **Strategy Pattern** e calcula métricas avançadas (R², MAPE, F1-Score de direção).
+5. **Governança (MLOps)**: O sistema possui um registro de modelos (`models/registry/`) com pastas `prd/` (produção) e `old/` (histórico). A aba de **Observabilidade** permite fazer promoção e rollback visual de modelos.
+6. **Consumo**: Dashboard interativo em Streamlit (`app/main.py`) com 7 abas operacionais.
 
 ## 📂 Estrutura do Projeto
 
-```text
-auredo-coffee-smart-retail/
-│
-├── app/                      # Interface Web (Streamlit)
-│   ├── components/           # Abas isoladas e modularizadas
-│   │   ├── home.py
-│   │   ├── tab_escala.py
-│   │   ├── tab_estoque.py
-│   │   ├── tab_previsao.py
-│   │   ├── tab_tributario.py
-│   │   └── tab_validacao.py
-│   └── main.py               # Ponto de entrada da UI
-│
-├── config/
-│   └── bootstrap.json        # Configurações iniciais de treinamento
-│
-├── data/
-│   ├── local_db/             # Banco de dados SQLite (DEV)
-│   │   └── coffee_sales.db
-│   └── raw/                  # Dados brutos (CSVs e ZIPs)
-│
-├── EDA/                      # Notebooks de Análise Exploratória
-│   ├── EDA-Candy-Production.ipynb
-│   ├── EDA-Compatibilidade-3-Datasets.ipynb
-│   └── EDA-Coffee-Sales.ipynb
-│
-├── models/
-│   ├── registry/             # Metadados e versões dos modelos (P0.2)
-│   ├── prophet_model.pkl
-│   └── xgboost_model.pkl
-│
-├── src/                      # Core da Aplicação
-│   ├── customer_analysis.py
-│   ├── data_prep.py          # Limpeza, outliers e duplicatas (P1.1, P1.2)
-│   ├── database.py           # Conexão com SQLite
-│   ├── mock_ingestion.py     # Simulador de novos dias
-│   ├── model_trainer.py      # Treino e governança de modelos (P0.2, P1.8)
-│   └── pipeline.py           # Orquestração do ETL e Features (P1.5, P1.6)
-│
-├── tests/                    # Validação Automatizada (P1.4)
-│   ├── test_pipeline.py
-│   └── test_model.py         # Testes de modelo e promoção
-│
-├── .streamlit/
-│   └── config.toml           # Tema visual da UI (P2.3)
-├── Arquitetura_Sales_Coffee.drawio
-├── build_local.sh
-├── CHECKLIST.md              # Acompanhamento das melhorias (P0 a P2)
-├── Makefile
-├── README.md
-└── requirements.txt          # Dependências fixadas (P0.1)
+    aufredo-coffee-smart-retail/
+    │
+    ├── app/                      # Interface Web (Streamlit)
+    │   ├── components/           # Abas isoladas e modularizadas
+    │   │   ├── home.py
+    │   │   ├── tab_analise.py
+    │   │   ├── tab_estoque.py
+    │   │   ├── tab_escala.py
+    │   │   ├── tab_laboratorio.py
+    │   │   ├── tab_observabilidade.py
+    │   │   ├── tab_previsao.py
+    │   │   └── tab_tributario.py
+    │   └── main.py               # Ponto de entrada e navegação da UI
+    │
+    ├── config/
+    │   └── bootstrap.json        # Configurações iniciais
+    │
+    ├── data/
+    │   ├── local_db/             # Banco de dados SQLite (DEV)
+    │   │   └── model_observability.db
+    │   └── raw/                  # Dados brutos (CSVs)
+    │
+    ├── models/
+    │   └── registry/             # Governança de Modelos
+    │       ├── prd/              # Modelo em Produção (production_model.pkl)
+    │       └── old/              # Histórico de modelos antigos (para Rollback)
+    │
+    ├── src/                      # Core da Aplicação
+    │   ├── models/               # Strategy Pattern para Modelos
+    │   │   ├── base_model.py
+    │   │   ├── linear_models.py
+    │   │   ├── tree_models.py
+    │   │   ├── lightgbm_model.py
+    │   │   └── prophet_model.py
+    │   ├── customer_analysis.py
+    │   ├── data_loader.py        # Limpeza e Feature Engineering
+    │   ├── model_registry.py     # Catálogo de modelos e hiperparâmetros
+    │   ├── model_trainer.py      # Orquestrador de treino (Múltiplos Splits)
+    │   ├── observability_db.py   # Gestão do banco de dados de métricas
+    │   └── pipeline.py           # (Opcional: scripts de orquestração)
+    │
+    ├── .gitignore                # Arquivos ignorados (venv, __pycache__, .db, .pkl)
+    ├── build_local.sh            # Script de setup automatizado
+    ├── requirements.txt          # Dependências fixadas
+    └── README.md
 
 ## 🚀 Como Executar
-1. Preparação do Ambiente
-Clone o repositório:
-
-bash
-git clone https://github.com/seu-usuario/auredo-coffee-smart-retail.git
-cd auredo-coffee-smart-retail
-
-Para facilitar o setup e garantir que todas as dependências e configurações de banco de dados estejam corretas, o projeto conta com um script de automação.
 
 ### 1. Setup Automatizado (Recomendado)
 
-Execute o script de build local. Ele criará o ambiente virtual, instalará as dependências fixadas (evitando o crash de versões), criará as tabelas no banco SQLite e rodará a suíte de testes de validação.
+Execute o script de build local. Ele criará o ambiente virtual, instalará as dependências, criará as tabelas no banco SQLite e rodará a suíte de testes.
 
-```bash
-chmod +x build_local.sh
-./build_local.sh
+    chmod +x build_local.sh
+    ./build_local.sh
 
+### 2. Executando a Aplicação Web
 
-3. Executando a Aplicação Web
 Inicie o dashboard Streamlit:
 
-bash
-streamlit run app/main.py
+    streamlit run app/main.py
+
 A interface abrirá no seu navegador padrão (geralmente http://localhost:8501).
 
-⚙️ Configuração (bootstrap.json)
-O arquivo config/bootstrap.json centraliza os parâmetros dos modelos e do pipeline. Exemplo:
+## 🧪 O Fluxo de Trabalho (MLOps)
 
-json
-{
-  "model": "Prophet",
-  "target_column": "sales",
-  "date_column": "date",
-  "forecast_horizon": 30,
-  "train_split_ratio": 0.8,
-  "hyperparameters": {
-    "seasonality_mode": "auto",
-    "changepoint_prior_scale": 0.05,
-    "mcmc_samples": 100
-  }
-}
-🧪 Testes e Validação (P1.4)
-A qualidade do modelo é garantida por uma suíte de testes automatizados antes da promoção para produção.
+O grande diferencial deste projeto é o ciclo de vida do modelo, gerenciado diretamente pela interface:
 
-Para rodar os testes de dados (duplicatas, outliers) e de modelo (schema, predição):
+1. **Laboratório**: O usuário escolhe os modelos (XGBoost, Random Forest, LightGBM, etc.), ajusta os hiperparâmetros via sliders e clica em "Treinar". O sistema aplica **Validação Cruzada Temporal (Múltiplos Splits)** e gera um ranking com métricas de negócio (F1-Score, MAPE) e um gráfico comparativo de todos os modelos contra o Real.
+2. **Observabilidade**: O usuário visualiza o histórico de treinos, incluindo tempo de treino e parâmetros exatos. Ele pode promover o modelo campeão para produção (o `.pkl` é movido para `prd/`) ou fazer **Rollback** para uma versão anterior (da pasta `old/`).
+3. **Previsão**: A aba de Previsão carrega automaticamente o modelo que está em `prd/`. Ela exibe uma tarja azul indicando qual modelo está ativo e usa técnicas de **Recursive Forecasting** para prever os próximos 30 dias (incluindo os Lags de memória).
 
-bash
-pytest tests/ -v
-tests/test_pipeline.py: Valida se a limpeza de dados e a engenharia de features não estão corrompendo o dataset.
+## 🛠️ Governança e Boas Práticas
 
-tests/test_model.py: Valida se o novo modelo gera previsões coerentes, se o schema está compatível e se as métricas (MAE, RMSE) justificam a sua promoção.
+- **Clean Architecture**: A UI (Streamlit) não acessa o banco de dados ou os arquivos `.pkl` diretamente. Ela consome funções puras dos pacotes `src/`.
+- **Strategy Pattern**: Os modelos são isolados em arquivos individuais (`src/models/`), o que permite adicionar novos algoritmos sem quebrar a página inteira (resiliência).
+- **Tratamento de Exceções**: O carregamento do modelo é blindado. Se o `.pkl` estiver corrompido, a UI avisa o usuário e não quebra.
+- **Testes**: A suíte de testes (pytest) valida o pipeline de dados e o schema do modelo.
 
-💻 Interface Web (Streamlit)
-O dashboard foi repaginado (P2.3) e conta com tratamento de exceções robusto (P0.1) para não crashar caso um modelo .pkl esteja corrompido. As abas incluem:
+## 💡 Próximos Passos (Roadmap)
 
-Home: Visão geral de KPIs, vendas recentes e alertas rápidos.
+- [ ] Integração real da aba de Estoque com o ponto de pedido (Lead Time + Safety Stock).
+- [ ] Deploy no Streamlit Community Cloud.
+- [ ] Substituição do SQLite local por um banco em nuvem (Supabase/PostgreSQL) para persistência de dados no deploy.
+- [ ] Implementação de GridSearch automático no Laboratório.
 
-Previsão: Gráficos de série temporal com faixa de confiança e tabela de impacto tributário (P2.2).
+---
+*Este projeto é uma iniciativa inovadora para otimizar as operações da cafeteria Aufredo, unindo engenharia de dados e inteligência artificial.*
 
-Estoque: Cálculo de ponto de pedido baseado em demanda e alertas visuais de estoque em nível crítico (P1.8, P1.9).
-
-Validação: Painel comparativo entre modelo em produção e novo modelo (P1.4).
-
-Escala 5x2: Gerenciamento de turnos.
-
-Tributário: Análise detalhada de impostos.
-
-🛠️ Governança e Boas Práticas
-Estabilidade: Dependências fixadas e conexões com o banco de dados gerenciadas via context manager.
-
-Versionamento de Modelos: Os arquivos .pkl são versionados e acompanhados de um metadata.json no diretório models/registry/, contendo hash do dataset, versão das libs e métricas.
-
-Clean Architecture: A UI (Streamlit) não acessa o banco de dados ou os arquivos .pkl diretamente. Ela consome funções puras do pacote src/ e serviços de predição.
-
-Este projeto é uma iniciativa inovadora para otimizar as operações da cafeteria Auredo, unindo engenharia de dados e inteligência artificial.
+Desenvolvido por: Laura Fontenele 🦊
