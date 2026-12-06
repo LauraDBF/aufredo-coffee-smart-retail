@@ -11,10 +11,11 @@ def init_db():
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS training_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp TEXT, -- <--- Garanta que é TEXT e não DATETIME DEFAULT
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
             model_name TEXT,
             params TEXT,
             mae REAL, rmse REAL, r2 REAL,
+            training_time_seconds REAL, -- <--- NOVA COLUNA
             status TEXT DEFAULT 'candidate',
             mlflow_run_id TEXT
         )

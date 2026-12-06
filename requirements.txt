@@ -7,3 +7,4 @@ streamlit==1.29.0
 joblib==1.3.2
 pytest==7.4.4
 ipykernel#descobrir qual versão estatica
+lightgbm#descobrir qual versão estatica

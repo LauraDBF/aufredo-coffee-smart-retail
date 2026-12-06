@@ -15,31 +15,24 @@ if os.path.exists(logo_path):
     st.logo(logo_path, size="large")
 
 # --- ESTADO GLOBAL (Carrega o modelo) ---
-if 'model_loaded' not in st.session_state:
+# Função para carregar o modelo (reutilizada no botão de recarregar)
+def load_production_model():
     try:
-        from src.model_trainer import PRD_DIR, MODELS_DIR
-        import joblib
-        
-        # Tenta carregar o modelo da pasta prd (produção)
+        from src.model_trainer import PRD_DIR
         prod_model_path = os.path.join(PRD_DIR, "production_model.pkl")
         
         if os.path.exists(prod_model_path):
             st.session_state.model = joblib.load(prod_model_path)
             st.session_state.model_loaded = True
-            st.sidebar.success("Modelo de produção carregado.")
         else:
-            # Fallback: se não achar em prd, tenta o modelo mais recente na raiz
-            files = [f for f in os.listdir(MODELS_DIR) if f.endswith('.pkl')]
-            if files:
-                latest_pkl = sorted(files)[-1]
-                st.session_state.model = joblib.load(os.path.join(MODELS_DIR, latest_pkl))
-                st.session_state.model_loaded = True
-                st.sidebar.warning("Usando modelo legado (.pkl). Nenhum modelo promovido formalmente.")
-            else:
-                st.session_state.model_loaded = False
+            st.session_state.model_loaded = False
     except Exception as e:
         st.sidebar.error(f"Erro ao carregar o modelo: {e}")
         st.session_state.model_loaded = False
+
+# Carrega na inicialização
+if 'model_loaded' not in st.session_state:
+    load_production_model()
 
 # --- NAVEGAÇÃO LATERAL MODERNA ---
 with st.sidebar:
@@ -56,7 +49,6 @@ with st.sidebar:
     if st.button("🔬 Análise", width='stretch'): 
         st.session_state.current_page = "Análise"
         
-    # MOVIDO PARA CÁ: Laboratório vem antes da Previsão
     if st.button("🧪 Laboratório", width='stretch'): 
         st.session_state.current_page = "Laboratorio"
         
@@ -75,6 +67,19 @@ with st.sidebar:
     if st.button("💰 Tributário", width='stretch'): 
         st.session_state.current_page = "Tributário"
 
+    st.divider()
+    
+    # --- BOTÃO DE RECARREGAR MODELO ---
+    st.markdown("#### ⚙️ Ações do Sistema")
+    st.caption("Se você promoveu um novo modelo, clique abaixo para carregá-lo.")
+    
+    if st.button("🔄 Recarregar Modelo em Produção", type="secondary", width='stretch'):
+        load_production_model()
+        if st.session_state.model_loaded:
+            st.success("Modelo recarregado com sucesso!")
+        else:
+            st.error("Falha ao carregar o modelo. Verifique a pasta prd/.")
+
 # --- ROTEAMENTO DAS PÁGINAS ---
 pagina = st.session_state.current_page
 
@@ -86,9 +91,8 @@ elif pagina == "Análise":
     from app.components import tab_analise
     tab_analise.render()
 
-# Rota atualizada para o Laboratório (chamando o arquivo que você renomeou)
 elif pagina == "Laboratorio":
-    from app.components import tab_laboratorio # ou tab_validacao, dependendo de como você renomeou o arquivo
+    from app.components import tab_laboratorio
     tab_laboratorio.render()
 
 elif pagina == "Previsão":
@@ -96,7 +100,8 @@ elif pagina == "Previsão":
         from app.components import tab_previsao
         tab_previsao.render()
     else:
-        st.warning("⚠️ Previsão indisponível: modelo não encontrado ou inválido.")
+        st.warning("⚠️ Previsão indisponível: modelo não encontrado ou inválido. Verifique se um modelo foi promovido na aba de Observabilidade.")
+        st.info("💡 **Dica:** Se você já promoveu um modelo, clique no botão **'🔄 Recarregar Modelo em Produção'** na barra lateral esquerda.")
 
 elif pagina == "Estoque":
     from app.components import tab_estoque

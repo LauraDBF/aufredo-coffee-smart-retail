@@ -164,20 +164,44 @@ def render():
                 forecast = model_prod.predict(future)
                 previsao = forecast['yhat'].values.tolist()
             else:
-                df_futuro = pd.DataFrame({'date': datas_futuras})
-                df_futuro['day_of_week'] = df_futuro['date'].dt.dayofweek
-                df_futuro['month'] = df_futuro['date'].dt.month
-                df_futuro['day'] = df_futuro['date'].dt.day
-                features = ['day_of_week', 'month', 'day']
-                if hasattr(model_prod, 'feature_names_in_'):
-                    for col in model_prod.feature_names_in_:
-                        if col not in df_futuro.columns: df_futuro[col] = 0
-                previsao = model_prod.predict(df_futuro[features]).tolist()
+                # --- LÓGICA DE RECURSIVE FORECASTING (Para XGBoost / Random Forest) ---
+                
+                # 1. Pega os últimos valores reais para iniciar a "memória"
+                historico_recente = df_diario['money'].tail(7).tolist()
+                previsao = []
+                
+                for i, data_futura in enumerate(datas_futuras):
+                    # 2. Cria o DataFrame do dia atual a ser previsto
+                    df_futuro = pd.DataFrame({'date': [data_futura]})
+                    df_futuro['day_of_week'] = df_futuro['date'].dt.dayofweek
+                    df_futuro['month'] = df_futuro['date'].dt.month
+                    df_futuro['day'] = df_futuro['date'].dt.day
+                    df_futuro['is_weekend'] = df_futuro['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
+                    
+                    # 3. Cria os Lags baseados no histórico
+                    # lag_1 = Venda de ontem
+                    df_futuro['lag_1'] = historico_recente[-1]
+                    # lag_7 = Venda de 7 dias atrás
+                    df_futuro['lag_7'] = historico_recente[-7] if len(historico_recente) >= 7 else historico_recente[0]
+                    # rolling_mean_7 = Média dos últimos 7 dias
+                    df_futuro['rolling_mean_7'] = np.mean(historico_recente[-7:]) if len(historico_recente) >= 7 else np.mean(historico_recente)
+                    
+                    # 4. O modelo prevê o valor do dia
+                    # Assegura que a ordem das features está correta
+                    features = ['day_of_week', 'month', 'day', 'is_weekend', 'lag_1', 'lag_7', 'rolling_mean_7']
+                    pred_valor = model_prod.predict(df_futuro[features])[0]
+                    
+                    # 5. Adiciona o valor previsto ao histórico e à lista final
+                    historico_recente.append(pred_valor)
+                    previsao.append(pred_valor)
             
+            # --- (O resto do código do gráfico permanece igual) ---
             fig = go.Figure()
             df_recente = df_diario.tail(30)
+            
             fig.add_trace(go.Scatter(x=df_recente['date'], y=df_recente['money'], name="Histórico Recente", line=dict(color='#6F4E37')))
             fig.add_trace(go.Scatter(x=datas_futuras, y=previsao, name="Previsão", line=dict(color='#A67B5B', dash='dash')))
+            
             fig.update_layout(template="plotly_white", title=titulo, yaxis_title="Faturamento (R$)", hovermode="x unified")
             
             df_previsao_raw = pd.DataFrame({'Data': datas_futuras, 'Faturamento_Previsto': previsao})

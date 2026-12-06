@@ -1,57 +1,65 @@
 # src/model_registry.py
-import xgboost as xgb
-from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
-from sklearn.linear_model import LinearRegression, Ridge, Lasso
-from prophet import Prophet
+from src.models.linear_models import LinearModelWrapper
+from src.models.tree_models import TreeModelWrapper
+from src.models.prophet_model import ProphetWrapper
+from src.models.lightgbm_model import LightGBMWrapper
 
 MODELOS_DISPONIVEIS = {
     "XGBoost": {
-        "class": xgb.XGBRegressor,
-        "type": "tree",
-        "default_params": {"n_estimators": 100, "max_depth": 5, "learning_rate": 0.1},
+        "wrapper": TreeModelWrapper('xgboost'),
+        "default_params": {"n_estimators": 200, "max_depth": 6, "learning_rate": 0.05},
         "param_ranges": {
-            "n_estimators": {"min": 50, "max": 500, "step": 50},
-            "max_depth": {"min": 3, "max": 12, "step": 1},
+            "n_estimators": {"min": 50, "max": 1000, "step": 50},
+            "max_depth": {"min": 3, "max": 20, "step": 1},
+            "learning_rate": {"min": 0.01, "max": 0.3, "step": 0.01}
+        }
+    },
+    "LightGBM": {
+        "wrapper": LightGBMWrapper(),
+        "default_params": {"n_estimators": 200, "max_depth": 6, "learning_rate": 0.05},
+        "param_ranges": {
+            "n_estimators": {"min": 50, "max": 1000, "step": 50},
+            "max_depth": {"min": 3, "max": 20, "step": 1},
             "learning_rate": {"min": 0.01, "max": 0.3, "step": 0.01}
         }
     },
     "Gradient Boosting": {
-        "class": GradientBoostingRegressor,
-        "type": "tree",
-        "default_params": {"n_estimators": 100, "max_depth": 3, "learning_rate": 0.1},
+        "wrapper": TreeModelWrapper('gradient_boosting'),
+        "default_params": {"n_estimators": 200, "max_depth": 5, "learning_rate": 0.05},
         "param_ranges": {
-            "n_estimators": {"min": 50, "max": 300, "step": 50},
-            "max_depth": {"min": 3, "max": 10, "step": 1},
+            "n_estimators": {"min": 50, "max": 1000, "step": 50},
+            "max_depth": {"min": 3, "max": 20, "step": 1},
             "learning_rate": {"min": 0.01, "max": 0.3, "step": 0.01}
         }
     },
     "Random Forest": {
-        "class": RandomForestRegressor,
-        "type": "tree",
-        "default_params": {"n_estimators": 100, "max_depth": 10},
+        "wrapper": TreeModelWrapper('random_forest'),
+        "default_params": {"n_estimators": 300, "max_depth": 10},
         "param_ranges": {
-            "n_estimators": {"min": 50, "max": 300, "step": 50},
-            "max_depth": {"min": 3, "max": 20, "step": 1}
+            "n_estimators": {"min": 100, "max": 2000, "step": 100}, # Aumentado para 2000
+            "max_depth": {"min": 3, "max": 30, "step": 1}          # Aumentado para 30
         }
     },
-    "Regressão Linear": {
-        "class": LinearRegression,
-        "type": "linear",
-        "default_params": {},
-        "param_ranges": {}
+    "ElasticNet (Linear)": {
+        "wrapper": LinearModelWrapper('elasticnet'),
+        "default_params": {"alpha": 1.0, "l1_ratio": 0.5},
+        "param_ranges": {
+            "alpha": {"min": 0.01, "max": 10.0, "step": 0.1},
+            "l1_ratio": {"min": 0.1, "max": 1.0, "step": 0.1}
+        }
     },
     "Ridge (L2)": {
-        "class": Ridge,
-        "type": "linear",
+        "wrapper": LinearModelWrapper('ridge'),
         "default_params": {"alpha": 1.0},
         "param_ranges": {
-            "alpha": {"min": 0.1, "max": 10.0, "step": 0.1}
+            "alpha": {"min": 0.1, "max": 50.0, "step": 0.1} # Aumentado para 50
         }
     },
     "Prophet": {
-        "class": Prophet,
-        "type": "time_series",
-        "default_params": {"seasonality_mode": "multiplicative", "weekly_seasonality": True},
-        "param_ranges": {}
+        "wrapper": ProphetWrapper(),
+        "default_params": {"seasonality_mode": "multiplicative", "weekly_seasonality": True, "changepoint_prior_scale": 0.05},
+        "param_ranges": {
+            "changepoint_prior_scale": {"min": 0.01, "max": 1.0, "step": 0.01} # Aumentado para 1.0
+        }
     }
 }

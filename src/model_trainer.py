@@ -1,18 +1,16 @@
+# src/model_trainer.py
 import os
 import joblib
 import json
 import pandas as pd
 import numpy as np
 from datetime import datetime
-import xgboost as xgb
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
-from sklearn.linear_model import LinearRegression
-from prophet import Prophet
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score, accuracy_score, precision_score, recall_score, f1_score
 from src.observability_db import init_db, DB_PATH
 import sqlite3
 import shutil
+from src.model_registry import MODELOS_DISPONIVEIS
+import time
 
 # Caminhos base do projeto
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,9 +49,7 @@ def save_model_with_metadata(model, model_name: str, metadata: dict):
     print(f"✅ Modelo salvo com sucesso em: {filepath}")
 
 def load_model_safely(model_name: str, expected_features: list):
-    """
-    Carrega o modelo validando se ele está de acordo com o esperado.
-    """
+    """Carrega o modelo validando se ele está de acordo com o esperado."""
     files = [f for f in os.listdir(MODELS_DIR) if f.startswith(model_name) and f.endswith('.pkl')]
     
     if not files:
@@ -75,18 +71,54 @@ def load_model_safely(model_name: str, expected_features: list):
             
     return model
 
+def calcular_metricas_completas(y_true, y_pred):
+    """Calcula um espectro abrangente de métricas de regressão e classificação (direção)."""
+    y_true = np.array(y_true)
+    y_pred = np.array(y_pred)
+    
+    # 1. Métricas de Regressão
+    mae = mean_absolute_error(y_true, y_pred)
+    rmse = np.sqrt(mean_squared_error(y_true, y_pred))
+    r2 = r2_score(y_true, y_pred)
+    
+    # MAPE ajustado (evita divisão por zero)
+    epsilon = 1e-10
+    mape = np.mean(np.abs((y_true - y_pred) / (y_true + epsilon))) * 100
+    
+    # Viés (se o modelo erra sempre para cima ou para baixo)
+    vies = np.mean(y_pred - y_true)
+    
+    # 2. Métricas de Classificação (Tendência)
+    if len(y_true) > 1:
+        y_true_dir = (np.diff(y_true) > 0).astype(int)
+        y_pred_dir = (np.diff(y_pred) > 0).astype(int)
+        
+        acuracia = accuracy_score(y_true_dir, y_pred_dir)
+        precisao = precision_score(y_true_dir, y_pred_dir, zero_division=0)
+        recall = recall_score(y_true_dir, y_pred_dir, zero_division=0)
+        f1 = f1_score(y_true_dir, y_pred_dir, zero_division=0)
+    else:
+        acuracia = precisao = recall = f1 = 0.0
+        
+    return {
+        "MAE": round(mae, 2),
+        "RMSE": round(rmse, 2),
+        "R²": round(r2, 4),
+        "MAPE (%)": round(mape, 2),
+        "Viés (R$)": round(vies, 2),
+        "Acurácia (Direção)": round(acuracia * 100, 2),
+        "Precisão (Dir.)": round(precisao * 100, 2),
+        "Recall (Dir.)": round(recall * 100, 2),
+        "F1-Score (Dir.)": round(f1 * 100, 2)
+    }
+
 def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: float = 0.2):
-    """
-    Treina o modelo em uma parte dos dados e prevê no resto.
-    Lida com XGBoost (transação) e Prophet (diário) de forma inteligente, 
-    buscando sempre o modelo em produção na pasta 'prd'.
-    """
+    """Treina o modelo de PRODUÇÃO em uma parte dos dados e prevê no resto."""
     from src.data_loader import prepare_features_for_model
     
     prod_model_path = os.path.join(PRD_DIR, "production_model.pkl")
     is_prophet = False
     
-    # 1. Tenta carregar o modelo de produção
     if os.path.exists(prod_model_path):
         try:
             model = joblib.load(prod_model_path)
@@ -95,9 +127,7 @@ def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: f
         except Exception:
             pass
 
-    # 2. Prepara os dados e roda o modelo
     if is_prophet:
-        # --- FLUXO PROPHET (DADOS DIÁRIOS) ---
         df_model = df_raw.groupby('date')[target_col].sum().reset_index()
         df_model = df_model.sort_values('date').reset_index(drop=True)
         df_model['ds'] = df_model['date']
@@ -108,6 +138,7 @@ def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: f
         test_df = df_model.iloc[split_idx:]
         
         if not os.path.exists(prod_model_path):
+            from prophet import Prophet
             model = Prophet(weekly_seasonality=True, yearly_seasonality=False)
             model.fit(train_df[['ds', 'y']])
         
@@ -119,11 +150,8 @@ def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: f
         df_resultado = pd.DataFrame({'Data': datas_test, 'Real': y_test, 'Previsto': preds}).sort_values('Data')
         
     else:
-        # --- FLUXO XGBOOST (TRANSAÇÃO A TRANSAÇÃO) ---
-        # Transforma os textos em números ANTES de mandar pro modelo
         df_model = prepare_features_for_model(df_raw)
         
-        # Guardamos a data para o eixo X do gráfico
         if 'date' in df_raw.columns:
             datas = df_raw['date']
         elif 'datetime' in df_raw.columns:
@@ -137,6 +165,7 @@ def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: f
         X = df_model[features]
         y = df_model[target_col]
 
+        from sklearn.model_selection import train_test_split
         X_train, X_test, y_train, y_test, datas_train, datas_test = train_test_split(
             X, y, datas, test_size=test_size, shuffle=False 
         )
@@ -146,18 +175,18 @@ def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: f
             try:
                 preds = model.predict(X_test)
             except Exception:
-                # Se o modelo de produção for incompatível, treina um XGBoost na hora
+                import xgboost as xgb
                 model = xgb.XGBRegressor(n_estimators=100, learning_rate=0.1, max_depth=5, random_state=42)
                 model.fit(X_train, y_train)
                 preds = model.predict(X_test)
         else:
+            import xgboost as xgb
             model = xgb.XGBRegressor(n_estimators=100, learning_rate=0.1, max_depth=5, random_state=42)
             model.fit(X_train, y_train)
             preds = model.predict(X_test)
 
         df_resultado = pd.DataFrame({'Data': datas_test, 'Real': y_test, 'Previsto': preds}).sort_values('Data')
 
-    # 3. Calcula Métricas
     mae = mean_absolute_error(y_test, preds)
     rmse = np.sqrt(mean_squared_error(y_test, preds))
     r2 = r2_score(y_test, preds)
@@ -166,98 +195,141 @@ def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: f
     return df_resultado, metricas
 
 def train_and_compare_models(df_raw: pd.DataFrame, target_col: str = 'money', models_config: dict = None):
+    """
+    Orquestra o treinamento de múltiplos modelos usando o padrão Strategy.
+    Aplica Validação Cruzada Temporal (Múltiplos Splits).
+    """
     init_db()
     
     # 1. AGREGA OS DADOS POR DIA
     df_daily = df_raw.groupby('date')[target_col].sum().reset_index()
     df_daily = df_daily.sort_values('date').reset_index(drop=True)
     
-    # Cria features numéricas
+    # 2. FEATURE ENGINEERING
     df_daily['day_of_week'] = df_daily['date'].dt.dayofweek
     df_daily['month'] = df_daily['date'].dt.month
     df_daily['day'] = df_daily['date'].dt.day
+    df_daily['is_weekend'] = df_daily['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
     
-    # Para o Prophet
+    # Lags
+    df_daily['lag_1'] = df_daily[target_col].shift(1)
+    df_daily['lag_7'] = df_daily[target_col].shift(7)
+    df_daily['rolling_mean_7'] = df_daily[target_col].shift(1).rolling(window=7).mean()
+    
+    df_daily = df_daily.dropna().reset_index(drop=True)
+    
     df_daily['ds'] = df_daily['date']
     df_daily['y'] = df_daily[target_col]
-    
-    # Separação Treino/Teste
-    split_idx = int(len(df_daily) * 0.8)
-    train_df = df_daily.iloc[:split_idx]
-    test_df = df_daily.iloc[split_idx:]
-    
-    features = ['day_of_week', 'month', 'day']
-    X_train, y_train = train_df[features], train_df['y']
-    X_test, y_test = test_df[features], test_df['y']
+
+    # 3. CONFIGURAÇÃO DOS SPLITS
+    splits = [0.6, 0.7, 0.8]
+    features = ['day_of_week', 'month', 'day', 'is_weekend', 'lag_1', 'lag_7', 'rolling_mean_7']
     
     results = {}
     trained_models = {}
     
-    for model_name, config in models_config.items():
+    # NOVO: Inicializa um DataFrame vazio para acumular as previsões do último split
+    # Pegamos a data e o real do último split (80/20) para ser a base
+    split_idx_final = int(len(df_daily) * 0.8)
+    df_base_grafico = df_daily.iloc[split_idx_final:].copy()
+    dados_teste_grafico_final = pd.DataFrame({
+        'Data': df_base_grafico['date'],
+        'Real': df_base_grafico['y']
+    })
+    
+    # 4. LOOP DE MODELOS
+    for model_name, params in models_config.items():
+        metricas_splits = []
+        tempo_total = 0
+        
         try:
-            if model_name == 'Prophet':
-                model = Prophet(**config)
-                model.fit(train_df[['ds', 'y']])
-                forecast = model.predict(test_df[['ds']])
-                preds = forecast['yhat'].values
-            else:
-                if model_name == 'XGBoost':
-                    model = xgb.XGBRegressor(**config)
-                elif model_name == 'Gradient Boosting':
-                    model = GradientBoostingRegressor(**config)
-                elif model_name == 'Random Forest':
-                    model = RandomForestRegressor(**config)
-                elif model_name == 'Regressão Linear':
-                    model = LinearRegression(**config)
+            if model_name not in MODELOS_DISPONIVEIS:
+                raise ValueError(f"Modelo {model_name} não encontrado no registro.")
+                
+            wrapper = MODELOS_DISPONIVEIS[model_name]['wrapper']
+            
+            preds_ultimo_split = None # Armazena a previsão do split 0.8
+
+            for split_ratio in splits:
+                split_idx = int(len(df_daily) * split_ratio)
+                train_df = df_daily.iloc[:split_idx]
+                test_df = df_daily.iloc[split_idx:]
+                
+                X_train = train_df[['date'] + features]
+                y_train = train_df['y']
+                X_test = test_df[['date'] + features]
+                y_test = test_df['y']
+                
+                start_time = time.time()
+                
+                if model_name == 'Prophet':
+                    wrapper.train(X_train, y_train, params)
+                    preds = wrapper.predict(X_test)
                 else:
-                    continue
-                    
-                model.fit(X_train, y_train)
-                preds = model.predict(X_test)
+                    X_train_num = X_train.drop(columns=['date'], errors='ignore')
+                    X_test_num = X_test.drop(columns=['date'], errors='ignore')
+                    wrapper.train(X_train_num, y_train, params)
+                    preds = wrapper.predict(X_test_num)
+                
+                tempo_total += time.time() - start_time
+                
+                # Se for o último split, guarda as previsões para colocar no gráfico
+                if split_ratio == 0.8:
+                    preds_ultimo_split = preds
+                
+                metricas_split = calcular_metricas_completas(y_test, preds)
+                metricas_splits.append(metricas_split)
             
-            mae = mean_absolute_error(y_test, preds)
-            rmse = np.sqrt(mean_squared_error(y_test, preds))
-            r2 = r2_score(y_test, preds)
+            # 5. CALCULA A MÉDIA E DESVIO PADRÃO
+            df_metricas = pd.DataFrame(metricas_splits)
             
-            # Calcula Métricas
-            metricas = calcular_metricas_completas(y_test, preds)
-            results[model_name] = metricas
-            trained_models[model_name] = model
+            results[model_name] = {
+                "MAE": round(df_metricas['MAE'].mean(), 2),
+                "RMSE": round(df_metricas['RMSE'].mean(), 2),
+                "R²": round(df_metricas['R²'].mean(), 4),
+                "Desvio R²": round(df_metricas['R²'].std(), 4),
+                "MAPE (%)": round(df_metricas['MAPE (%)'].mean(), 2),
+                "Viés (R$)": round(df_metricas['Viés (R$)'].mean(), 2),
+                "Acurácia (Direção)": round(df_metricas['Acurácia (Direção)'].mean(), 2),
+                "F1-Score (Dir.)": round(df_metricas['F1-Score (Dir.)'].mean(), 2),
+                "Tempo (s)": round(tempo_total, 2)
+            }
             
-            # >>> INSERE O HORÁRIO LOCAL (DO SISTEMA) NO BANCO <<<
+            trained_models[model_name] = wrapper.model
+            
+            # --- ADICIONA A PREVISÃO DO MODELO AO GRÁFICO ---
+            # Isso garante que o gráfico vai acumulando as colunas Previsto_XGBoost, Previsto_Random Forest, etc.
+            if preds_ultimo_split is not None:
+                dados_teste_grafico_final['Previsto_' + model_name] = preds_ultimo_split
+            
+            # Salva no SQLite
             agora_br = get_hora_brasil()
             conn = sqlite3.connect(DB_PATH)
             cursor = conn.cursor()
             cursor.execute('''
-                INSERT INTO training_runs (timestamp, model_name, params, mae, rmse, r2, mlflow_run_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', (agora_br, model_name, json.dumps(config), results[model_name]['MAE'], results[model_name]['RMSE'], results[model_name]['R²'], "run_id_mlflow_aqui"))
+                INSERT INTO training_runs (timestamp, model_name, params, mae, rmse, r2, training_time_seconds, mlflow_run_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (agora_br, model_name, json.dumps(params), results[model_name]['MAE'], results[model_name]['RMSE'], results[model_name]['R²'], results[model_name]['Tempo (s)'], "run_id_mlflow_aqui"))
             conn.commit()
             conn.close()
             
         except Exception as e:
             results[model_name] = {'Erro': str(e)}
             
-    return results, trained_models
+    return results, trained_models, dados_teste_grafico_final
 
 def promote_model_to_production(model, model_name: str, run_id: int, metrics: dict):
-    """
-    Salva o modelo escolhido como o modelo de produção na pasta 'prd' e 
-    move o antigo para a pasta 'old'.
-    """
+    """Salva o modelo escolhido como o modelo de produção e atualiza o banco."""
     prod_filepath = os.path.join(PRD_DIR, "production_model.pkl")
     meta_path = os.path.join(PRD_DIR, "production_metadata.json")
     
-    # Se já existe um modelo, move para a pasta OLD antes de sobrescrever
     if os.path.exists(prod_filepath):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         old_model_path = os.path.join(OLD_DIR, f"production_model_{timestamp}.pkl")
         shutil.move(prod_filepath, old_model_path)
 
-    # Salva o novo modelo
     joblib.dump(model, prod_filepath)
     
-    # Salva metadados
     metadata = {
         "model_name": model_name,
         "run_id": run_id,
@@ -267,7 +339,6 @@ def promote_model_to_production(model, model_name: str, run_id: int, metrics: di
     with open(meta_path, 'w', encoding='utf-8') as f:
         json.dump(metadata, f, indent=4, ensure_ascii=False)
     
-    # >>> INSERE O HORÁRIO LOCAL (DO SISTEMA) NO LOG DE AUDITORIA <<<
     agora_br = get_hora_brasil()
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
@@ -288,28 +359,4 @@ def predict_stock(demand_forecast: float, lead_time_days: int, safety_stock: flo
         "demand_forecast": demand_forecast,
         "safety_stock": safety_stock,
         "alert": demand_forecast < reorder_point
-    }
-
-def calcular_metricas_completas(y_true, y_pred):
-    """Calcula um conjunto abrangente de métricas de regressão."""
-    import numpy as np
-    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score, mean_absolute_percentage_error
-    
-    mae = mean_absolute_error(y_true, y_pred)
-    rmse = np.sqrt(mean_squared_error(y_true, y_pred))
-    r2 = r2_score(y_true, y_pred)
-    
-    # MAPE (evita divisão por zero adicionando um epsilon)
-    epsilon = 1e-10
-    mape = np.mean(np.abs((y_true - y_pred) / (y_true + epsilon))) * 100
-    
-    # Erro Médio (Viés)
-    erro_medio = np.mean(y_pred - y_true)
-    
-    return {
-        "MAE": round(mae, 2),
-        "RMSE": round(rmse, 2),
-        "R²": round(r2, 4),
-        "MAPE (%)": round(mape, 2),
-        "Viés (R$)": round(erro_medio, 2)
     }
