@@ -36,7 +36,7 @@ def render():
     st.subheader("📜 Histórico de Treinamentos (Candidatos)")
     
     # Query buscando a coluna 'params' explicitamente
-    query_all = "SELECT id, timestamp, model_name, mae, rmse, r2, training_time_seconds, params, status FROM training_runs ORDER BY timestamp DESC"
+    query_all = "SELECT id, timestamp, model_name, granularity, mae, rmse, r2, training_time_seconds, params, status FROM training_runs ORDER BY timestamp DESC"    
     df_runs = pd.read_sql_query(query_all, conn)
     
     if df_runs.empty:

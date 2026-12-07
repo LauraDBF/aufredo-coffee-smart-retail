@@ -1,10 +1,10 @@
 {
     "model_name": "Random Forest",
-    "run_id": 27,
+    "run_id": 41,
     "metrics": {
-        "r2": 0.1833,
-        "mae": 127.49,
-        "rmse": 161.54
+        "r2": 0.1912,
+        "mae": 126.1,
+        "rmse": 161.28
     },
-    "promoted_at": "2026-12-06 14:10:45"
+    "promoted_at": "2026-12-06 22:30:28"
 }

@@ -1,3 +1,4 @@
+# src/models/prophet_model.py
 from prophet import Prophet
 from src.models.base_model import BaseModel
 
@@ -6,14 +7,12 @@ class ProphetWrapper(BaseModel):
         self.model = None
 
     def train(self, X_train, y_train, params):
-        # O Prophet não aceita X_train, precisa do formato ds/y
-        import pandas as pd
-        df_train = pd.DataFrame({'ds': X_train['date'], 'y': y_train})
+        # O Prophet espera um DataFrame com 'ds' e 'y'
+        # Como o model_trainer já passou no formato correto, basta usar
         self.model = Prophet(**params)
-        self.model.fit(df_train)
+        self.model.fit(X_train) # X_train já é o train_prophet (ds, y)
 
     def predict(self, X_test):
-        import pandas as pd
-        df_test = pd.DataFrame({'ds': X_test['date']})
-        forecast = self.model.predict(df_test)
+        # X_test já é o test_prophet (ds)
+        forecast = self.model.predict(X_test)
         return forecast['yhat'].values

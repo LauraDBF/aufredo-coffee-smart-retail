@@ -3,7 +3,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from src.data_loader import load_real_data
-from src.model_trainer import train_and_compare_models
+from src.model_trainer import train_and_compare_models_daily, train_and_compare_models_hourly
 from src.model_registry import MODELOS_DISPONIVEIS
 
 def render():
@@ -19,6 +19,14 @@ def render():
 
     # --- CONFIGURAÇÃO DOS MODELOS ---
     st.subheader("⚙️ Configuração dos Modelos")
+    
+    granularidade = st.radio(
+        "Escolha a granularidade do treinamento:", 
+        ["Diário (Estratégico)", "Horário (Operacional)"], 
+        horizontal=True
+    )
+    is_hourly = granularidade == "Horário (Operacional)"
+    
     st.markdown("Selecione os modelos e ajuste seus hiperparâmetros:")
     
     colunas = st.columns(3)
@@ -26,13 +34,24 @@ def render():
     configs_finais = {}
 
     help_texts = {
-        "n_estimators": "Número de árvores de decisão. Valores maiores (ex: 1000) previnem overfitting, mas deixam o treino muito mais lento.",
+        "n_estimators": "Número de árvores de decisão. Valores maiores (ex: 1000) previnem overfitting, mas deixam o treino mais lento.",
         "max_depth": "Profundidade máxima de cada árvore. Valores altos capturam padrões complexos, mas podem decorar os dados (overfitting).",
         "learning_rate": "Taxa de aprendizado. Valores menores (ex: 0.01) exigem mais árvores, mas geram modelos mais precisos.",
+        "subsample": "Fração de dados usada para treinar cada árvore. Valores menores (ex: 0.8) previnem overfitting.",
+        "colsample_bytree": "Fração de features considerada por cada árvore. Valores menores trazem mais aleatoriedade.",
+        "reg_alpha": "Regularização L1 (Lasso). Penaliza a complexidade do modelo.",
+        "reg_lambda": "Regularização L2 (Ridge). Penaliza a complexidade do modelo.",
+        "min_child_weight": "Peso mínimo em uma folha (XGBoost). Aumentar previne overfitting.",
+        "gamma": "Redução mínima de perda para criar uma nova divisão. Aumentar torna o modelo conservador.",
+        "min_child_samples": "Número mínimo de amostras em uma folha (LightGBM). Aumentar suaviza o modelo.",
+        "min_samples_split": "Número mínimo de amostras para dividir um nó. Aumentar previne overfitting.",
+        "min_samples_leaf": "Número mínimo de amostras em uma folha. Aumentar suaviza as previsões extremas.",
         "alpha": "Parâmetro de regularização. Quanto maior, mais simples o modelo fica, evitando overfitting.",
         "l1_ratio": "Usado no ElasticNet. Mistura entre Lasso (1.0) e Ridge (0.0).",
-        "seasonality_mode": "Multiplicativo é ideal para vendas que crescem proporcionalmente (ex: picos maiores com o tempo). Aditivo mantém a amplitude dos picos constante.",
-        "changepoint_prior_scale": "Aumente para permitir que o modelo mude de tendência com mais frequência. Útil para linhas achatadas."
+        "seasonality_mode": "Multiplicativo é ideal para vendas que crescem proporcionalmente. Aditivo mantém a amplitude dos picos constante.",
+        "changepoint_prior_scale": "Aumente para permitir que o modelo mude de tendência com mais frequência. Útil para linhas achatadas.",
+        "seasonality_prior_scale": "Força da sazonalidade semanal. Aumentar dá mais peso aos padrões semanais.",
+        "holidays_prior_scale": "Força dos feriados (se houver). Aumentar faz o modelo reagir mais aos feriados."
     }
 
     for nome_modelo, info in MODELOS_DISPONIVEIS.items():
@@ -74,17 +93,20 @@ def render():
         if not configs_finais:
             st.warning("Selecione pelo menos um modelo para treinar.")
         else:
-            with st.spinner("Treinando modelos com features avançadas (lags)... Isso pode levar alguns segundos."):
-                results, trained_models, dados_grafico = train_and_compare_models(df, target_col='money', models_config=configs_finais)
+            with st.spinner(f"Treinando modelos ({granularidade})... Isso pode levar alguns segundos."):
+                if is_hourly:
+                    results, trained_models, dados_grafico = train_and_compare_models_hourly(df, target_col='money', models_config=configs_finais)
+                else:
+                    results, trained_models, dados_grafico = train_and_compare_models_daily(df, target_col='money', models_config=configs_finais)
                 
                 st.session_state['results_comparacao'] = results
                 st.session_state['trained_models'] = trained_models
                 st.session_state['dados_grafico_teste'] = dados_grafico
                 st.session_state['ultima_configuracao'] = configs_finais
+                st.session_state['is_hourly'] = is_hourly
                 
                 st.success("Treinamento concluído com sucesso!")
 
-    st.divider()
     st.divider()
 
     # --- RESULTADOS DA COMPARAÇÃO ---
@@ -118,7 +140,7 @@ def render():
                     hide_index=True
                 )
                 
-            # --- DIAGNÓSTICO DO CAMPEÃO ---
+            # --- DIAGNÓSTICO DO CAMPEÃO (COM HELP) ---
             st.markdown("#### 🩺 Diagnóstico de Saúde do Modelo Campeão")
             melhor_modelo = df_results.iloc[0]['Modelo']
             r2_teste = df_results.iloc[0]['R²']
@@ -129,9 +151,18 @@ def render():
             with st.container(border=True):
                 col_diag1, col_diag2, col_diag3, col_diag4 = st.columns(4)
                 col_diag1.metric("Modelo Campeão", melhor_modelo)
-                col_diag2.metric("R² (Poder Explicativo)", r2_teste)
-                col_diag3.metric("F1-Score (Direção)", f"{f1_teste}%")
-                col_diag4.metric("MAPE (Erro Percentual)", f"{mape_teste}%")
+                col_diag2.metric(
+                    "R² (Poder Explicativo)", r2_teste,
+                    help="Indica o quão bem o modelo explica os dados. Varia de 0 a 1. Quanto mais perto de 1, melhor. Valores negativos indicam que o modelo é pior que a média."
+                )
+                col_diag3.metric(
+                    "F1-Score (Direção)", f"{f1_teste}%",
+                    help="Mede a capacidade do modelo de acertar a direção do mercado (se o faturamento vai subir ou descer). 100% é perfeito."
+                )
+                col_diag4.metric(
+                    "MAPE (Erro Percentual)", f"{mape_teste}%",
+                    help="Erro Percentual Médio. Indica o quanto o modelo erra em relação ao valor real. Quanto menor, melhor."
+                )
                 
                 st.markdown("---")
                 
@@ -226,7 +257,7 @@ def render():
                 """
                 st.info(texto_analise)
 
-                # --- SUGESTÕES DE AJUSTE DE PARÂMETROS ---
+                # --- SUGESTÕES DE AJUSTE DE PARÂMETROS (TEXTOS MELHORADOS) ---
                 if melhor_modelo_nome in ["Random Forest", "XGBoost", "Gradient Boosting", "LightGBM"]:
                     st.markdown("**Ajuste Fino Sugerido (válido para modelos baseados em árvore):**")
                     
@@ -238,21 +269,24 @@ def render():
                     
                     with col_sug1:
                         st.warning(f"""
-                        **⚠️ Overfitting (Linhas serrilhadas):**
-                        *   **max_depth:** Você usou **`{max_depth_atual}`**. Tente reduzir para **`{max(3, int(max_depth_atual) - 2) if isinstance(max_depth_atual, (int, float)) else 5}`**.
-                        *   **n_estimators:** Você usou **`{n_estimators_atual}`**. Tente aumentar para **`{int(n_estimators_atual) + 100 if isinstance(n_estimators_atual, (int, float)) else 300}`**.
+                        **⚠️ Overfitting (Modelo "Decorou" os dados):**
+                        *   **O que significa:** O modelo aprendeu tão bem os dados históricos (incluindo ruídos) que, ao prever o futuro, ele se perde e erra feio.
+                        *   **Como identificar:** A linha de previsão fica muito "colada" na linha real no passado, mas no futuro oscila de forma exagerada.
+                        *   **Ação no `max_depth`:** Você usou **`{max_depth_atual}`**. Tente reduzir para **`{max(3, int(max_depth_atual) - 2) if isinstance(max_depth_atual, (int, float)) else 5}`**.
+                        *   **Ação no `n_estimators`:** Você usou **`{n_estimators_atual}`**. Tente aumentar para **`{int(n_estimators_atual) + 100 if isinstance(n_estimators_atual, (int, float)) else 300}`**.
                         """)
                     with col_sug2:
-                        # Verifica se o modelo tem learning_rate (ignora se for Random Forest)
                         sugestao_lr = ""
                         if 'learning_rate' in config_usada:
-                            sugestao_lr = f"*   **learning_rate:** Você usou **`{lr_atual}`**. Tente diminuir para **`{round(float(lr_atual) / 2, 2) if isinstance(lr_atual, (int, float)) else 0.05}`**."
+                            sugestao_lr = f"*   **Ação no `learning_rate`:** Você usou **`{lr_atual}`**. Tente diminuir para **`{round(float(lr_atual) / 2, 2) if isinstance(lr_atual, (int, float)) else 0.05}`**."
                         else:
-                            sugestao_lr = "*   **learning_rate:** Não se aplica a este modelo (Random Forest não usa taxa de aprendizado)."
+                            sugestao_lr = "*   **`learning_rate`:** Não se aplica a este modelo (Random Forest não usa taxa de aprendizado)."
 
                         st.warning(f"""
-                        **⚠️ Underfitting (Linhas achatadas):**
-                        *   **max_depth:** Você usou **`{max_depth_atual}`**. Tente aumentar para **`{min(20, int(max_depth_atual) + 3) if isinstance(max_depth_atual, (int, float)) else 8}`**.
+                        **⚠️ Underfitting (Modelo "Simplista"):**
+                        *   **O que significa:** O modelo é muito simples para capturar a complexidade dos dados. Ele não consegue aprender nem a tendência básica.
+                        *   **Como identificar:** A linha de previsão fica muito "reta" ou "achatada", ignorando os picos e vales da linha real.
+                        *   **Ação no `max_depth`:** Você usou **`{max_depth_atual}`**. Tente aumentar para **`{min(20, int(max_depth_atual) + 3) if isinstance(max_depth_atual, (int, float)) else 8}`**.
                         {sugestao_lr}
                         """)
                 
