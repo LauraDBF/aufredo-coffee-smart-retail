@@ -4,6 +4,11 @@ import subprocess
 import sqlite3
 import platform
 
+# Suporta UTF-8 no Windows (para emojis e caracteres especiais)
+if platform.system() == "Windows":
+    import io
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+
 # Descobre o sistema operacional
 IS_WINDOWS = platform.system() == "Windows"
 
@@ -13,12 +18,12 @@ def run_command(command_list):
         # check=True faz o Python parar se o comando falhar
         subprocess.run(command_list, check=True)
     except subprocess.CalledProcessError:
-        print(f"\n❌ Erro ao executar o comando: {' '.join(command_list)}")
+        print(f"\n[ERROR] Erro ao executar o comando: {' '.join(command_list)}")
         sys.exit(1)
 
 def main():
     print("====================================================")
-    print(" ☕ Iniciando Build Local: Aufredo Coffee Smart Retail")
+    print(" Iniciando Build Local: Aufredo Coffee Smart Retail")
     print("====================================================")
 
     # 1. Cria o ambiente virtual
@@ -27,7 +32,7 @@ def main():
         # Usa sys.executable para pegar o Python que está rodando o script
         run_command([sys.executable, "-m", "venv", ".venv"])
     else:
-        print("Ambiente virtual já existe. Pulando criação.")
+        print("Ambiente virtual ja existe. Pulando criacao.")
 
     # 2. Define os caminhos corretos do Python e Pip dentro do .venv
     if IS_WINDOWS:
@@ -36,7 +41,7 @@ def main():
         python_venv = os.path.join(".venv", "bin", "python")
 
     # 3. Instala as dependências
-    print("\n[2/4] Atualizando pip e instalando dependências (requirements.txt)...")
+    print("\n[2/4] Atualizando pip e instalando dependencias (requirements.txt)...")
     run_command([python_venv, "-m", "pip", "install", "--upgrade", "pip"])
     run_command([python_venv, "-m", "pip", "install", "-r", "requirements.txt"])
 
@@ -45,7 +50,7 @@ def main():
     os.makedirs(os.path.join("data", "local_db"), exist_ok=True)
     
     script_temp = "temp_load_data.py"
-    with open(script_temp, "w", encoding="utf-8") as f:
+    with open(script_temp, "w", encoding="utf-8", newline="") as f:
         f.write("""
 import os
 import sqlite3
@@ -57,22 +62,22 @@ try:
     from src.data_loader import load_real_data
     conn = sqlite3.connect(db_path)
     
-    print('⏳ Carregando index_1.csv...')
+    print('[*] Carregando index_1.csv...')
     df1 = load_real_data('index_1')
     if not df1.empty:
         df1.to_sql('vendas_index_1', conn, if_exists='replace', index=False)
-        print('✅ index_1 carregado!')
+        print('[OK] index_1 carregado!')
     
-    print('⏳ Carregando index_2.csv...')
+    print('[*] Carregando index_2.csv...')
     df2 = load_real_data('index_2')
     if not df2.empty:
         df2.to_sql('vendas_index_2', conn, if_exists='replace', index=False)
-        print('✅ index_2 carregado!')
+        print('[OK] index_2 carregado!')
     
     conn.close()
-    print('✅ Banco de dados criado e populado com sucesso!')
+    print('[OK] Banco de dados criado e populado com sucesso!')
 except Exception as e:
-    print(f'❌ Erro ao carregar dados: {e}')
+    print(f'[ERROR] Erro ao carregar dados: {e}')
     sys.exit(1)
 """)
     
@@ -84,15 +89,15 @@ except Exception as e:
     result = subprocess.run([python_venv, "-m", "pytest", "tests/", "-v"])
     
     if result.returncode == 0:
-        print("\n✅ Todos os testes passaram com sucesso!")
+        print("\n[OK] Todos os testes passaram com sucesso!")
     else:
-        print("\n❌ Atenção: Alguns testes falharam. Verifique o log acima.")
+        print("\n[WARNING] Atencao: Alguns testes falharam. Verifique o log acima.")
 
     # 6. Finalização
     print("\n====================================================")
-    print(" 🎉 Build concluído!")
+    print(" [DONE] Build concluido!")
     print("====================================================")
-    print("Para iniciar a aplicação web, execute o comando abaixo:")
+    print("Para iniciar a aplicacao web, execute o comando abaixo:")
     if IS_WINDOWS:
         print("  .\\.venv\\Scripts\\activate")
     else:

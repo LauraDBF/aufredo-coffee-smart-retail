@@ -62,23 +62,119 @@ O repositório não implementa Airflow, MLflow Tracking, Grafana, Snowflake, Pos
 
 ## 🚀 Como Executar
 
-### 1. Setup Automatizado (Recomendado)
+### ✅ Pré-requisitos
+- Python 3.11+ instalado
+- Arquivos `data/index_1.csv` e `data/index_2.csv` presentes
+
+### 1️⃣ Setup Automatizado (Primeira Execução)
 
 Execute o script de build local. Ele criará o ambiente virtual, instalará as dependências, criará as tabelas no banco SQLite e rodará a suíte de testes.
-    ```bash
-    python build_local.py
-    ´´´
-#Para Mac ou Linux (opcional, via terminal):
-    chmod +x build_local.sh
-    ./build_local.sh
 
-### 2. Executando a Aplicação Web
+#### 📍 Windows (PowerShell):
+```bash
+python build_local.py
+```
 
-Inicie o dashboard Streamlit:
+#### 📍 Linux/macOS (Bash):
+```bash
+chmod +x build_local.sh
+python build_local.py  # ou ./build_local.sh
+```
 
-    streamlit run app/main.py
+**O que o build faz:**
+- ✅ Cria ambiente virtual em `.venv/`
+- ✅ Instala dependências do `requirements.txt`
+- ✅ Cria banco de dados SQLite `data/local_db/coffee_sales.db`
+- ✅ Carrega dados de `index_1.csv` e `index_2.csv`
+- ✅ Executa testes automatizados (pytest)
 
-A interface abrirá no seu navegador padrão (geralmente http://localhost:8501).
+### 2️⃣ Executar a Aplicação Web
+
+Depois que o build terminar com sucesso, **inicie a aplicação com:**
+
+#### 📍 Windows (PowerShell):
+```bash
+python run_app.py
+```
+
+#### 📍 Linux/macOS (Bash):
+```bash
+python run_app.py
+# Ou manualmente:
+source .venv/bin/activate
+streamlit run app/main.py
+```
+
+**A interface abrirá em:**
+- **Local:** http://localhost:8502
+- **Network:** http://192.168.0.XXX:8502 (para acesso de outras máquinas)
+
+---
+
+### 🔧 Execução Manual (sem o script wrapper)
+
+Se preferir ativar o ambiente manualmente:
+
+#### 📍 Windows (PowerShell):
+```bash
+.\.venv\Scripts\Activate.ps1
+python -m streamlit run app/main.py
+```
+
+#### 📍 Linux/macOS (Bash):
+```bash
+source .venv/bin/activate
+streamlit run app/main.py
+```
+
+---
+
+### 🧪 Executar Testes
+
+```bash
+# Com o venv ativado:
+pytest tests/ -v
+
+# Ou usando o Python do venv diretamente:
+.\.venv\Scripts\python.exe -m pytest tests/ -v  # Windows
+.venv/bin/python -m pytest tests/ -v            # Linux/macOS
+```
+
+---
+
+### 📋 Arquivos Importantes
+
+| Arquivo | Propósito |
+|---------|-----------|
+| `build_local.py` | Script Python para build (Windows/Linux/macOS) |
+| `build_local.sh` | Script PowerShell para build (Windows) |
+| `run_app.py` | Script para executar a aplicação (recomendado) |
+| `run_app.ps1` | Script PowerShell para executar a aplicação |
+| `requirements.txt` | Lista de dependências Python |
+| `app/main.py` | Aplicação principal Streamlit |
+| `.venv/` | Ambiente virtual (criado automaticamente) |
+| `data/local_db/coffee_sales.db` | Banco de dados SQLite |
+
+---
+
+### ⚠️ Troubleshooting
+
+| Erro | Solução |
+|------|---------|
+| `streamlit: comando não encontrado` | Use `python run_app.py` em vez de `streamlit run app/main.py` |
+| `Ambiente virtual não encontrado` | Execute `python build_local.py` primeiro |
+| `Erro ao carregar dados` | Verifique se `data/index_1.csv` e `data/index_2.csv` existem |
+| `Testes falharam` | Remova `.venv` e execute `python build_local.py` novamente |
+| `Porta 8502 já em uso` | Mude para outra porta: `streamlit run app/main.py --server.port=8503` |
+
+---
+
+### 📚 Documentação Adicional
+
+Para mais detalhes, consulte:
+- [QUICKSTART.md](./QUICKSTART.md) - Guia rápido de início
+- [CORRECTIONS.md](./CORRECTIONS.md) - Histórico de correções implementadas
+- [docs/arquitetura.md](./docs/arquitetura.md) - Arquitetura do sistema
 
 ## 🧪 O Fluxo de Trabalho (MLOps)
 
