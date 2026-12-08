@@ -57,7 +57,7 @@ def render():
             unsafe_allow_html=True
         )
     else:
-        st.title("☕ Auredo Coffee — Visão Geral")
+        st.title("☕ Aufredo Coffee — Visão Geral")
         
     st.markdown("Análise exploratória e monitoramento de vendas baseados nos dados reais.")
     st.divider()
