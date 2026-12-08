@@ -27,6 +27,8 @@ jobs:
           pip install -e .
 
       - name: Rodar testes com pytest
+        env:
+          PYTHONPATH: .
         run: |
           pytest --junitxml=test-results.xml
 
