@@ -24,10 +24,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Inicializar banco de dados
-        run: |
-          python src/database.py create_tables
-
       - name: Rodar testes com pytest
         env:
           PYTHONPATH: .
