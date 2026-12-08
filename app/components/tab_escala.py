@@ -7,20 +7,23 @@ import math
 
 def render():
     st.header("📅 Escala e Turnos")
-    st.markdown("Dimensione a equipe de trabalho com base na projeção real de demanda e na capacidade de atendimento.")
+    st.markdown("Estime o dimensionamento da equipe a partir do faturamento previsto e do ticket médio.")
     
     # --- RECUPERANDO DADOS DA PREVISÃO ---
     df_previsao = st.session_state.get('previsao_30d_df', None)
     
-    # Fallback: Se a pessoa abrir a aba de escala antes da previsão
     if df_previsao is None:
-        st.warning("⚠️ Dados de previsão não encontrados. Vá até a aba **Previsão** primeiro para gerar a projeção de 30 dias.")
-        # Cria um df falso só para não quebrar a tela enquanto testa
-        datas_futuras = pd.date_range(start=pd.Timestamp.now(), periods=30)
-        df_previsao = pd.DataFrame({'Data': datas_futuras, 'Faturamento_Previsto': [2000]*30})
+        st.warning("Gere uma projeção diária na aba **Previsão** antes de dimensionar a equipe.")
+        return
+    if not {"Data", "Faturamento_Previsto"}.issubset(df_previsao.columns):
+        st.error("A projeção disponível não contém as colunas diárias esperadas.")
+        return
+    df_previsao = df_previsao.copy()
     
-    # Calculando o Ticket Médio real (se estiver no session_state da análise, senão usa 35)
-    ticket_medio = st.session_state.get('ticket_medio', 35.0)
+    ticket_medio = st.session_state.get("ticket_medio")
+    if ticket_medio is None or ticket_medio <= 0:
+        st.error("Ticket médio histórico indisponível ou inválido.")
+        return
 
     st.divider()
 
@@ -36,10 +39,8 @@ def render():
         
     with col_p2:
         ticket_medio = st.number_input("Ticket Médio (R$)", min_value=10.0, value=float(ticket_medio), step=1.0)
-        fator_fim_semana = st.slider("Aumento de Demanda no Fim de Semana (%)", 0, 100, 40, 10)
 
-    # --- PREPARANDO OS DADOS DE DEMANDA ---
-    # Transforma Faturamento em Clientes e Clientes em Funcionários
+    st.caption("Clientes e equipe são estimativas: pressupõem que cada registro seja uma transação e que o ticket médio seja representativo.")
     df_previsao['Clientes_Estimados'] = df_previsao['Faturamento_Previsto'] / ticket_medio
     df_previsao['Funcionarios_Necessarios'] = df_previsao['Clientes_Estimados'].apply(lambda x: math.ceil(x / capacidade_diaria))
     df_previsao['Dia_Semana'] = df_previsao['Data'].dt.day_name().map({

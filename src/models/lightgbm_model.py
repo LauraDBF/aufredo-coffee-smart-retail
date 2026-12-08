@@ -6,7 +6,10 @@ class LightGBMWrapper(BaseModel):
         self.model = None
 
     def train(self, X_train, y_train, params):
+        params = dict(params)
         params['verbose'] = -1
+        params.setdefault('random_state', 42)
+        params.setdefault('n_jobs', -1)
         self.model = lgb.LGBMRegressor(**params)
         self.model.fit(X_train, y_train)
 

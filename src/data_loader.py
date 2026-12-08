@@ -2,27 +2,53 @@
 import pandas as pd
 import streamlit as st
 import os
+import numpy as np
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 @st.cache_data
-def load_real_data():
-    """Carrega os dados reais do CSV index_1.csv."""
-    csv_path = os.path.join(BASE_DIR, "data", "raw", "index_1.csv")
+def load_real_data(source: str = "index_1") -> pd.DataFrame:
+    """Carrega uma fonte de vendas sem combinar arquivos automaticamente."""
+    arquivos = {
+        "index_1": "index_1.csv",
+        "index_2": "index_2.csv",
+    }
+    if source not in arquivos:
+        raise ValueError(f"Fonte desconhecida: {source}. Opções: {', '.join(arquivos)}")
+
+    csv_path = os.path.join(BASE_DIR, "data", "raw", arquivos[source])
     
     try:
         df = pd.read_csv(csv_path)
         
-        # Converter colunas de data para datetime
-        df['date'] = pd.to_datetime(df['date'])
-        df['datetime'] = pd.to_datetime(df['datetime'])
+        required_columns = {"date", "datetime", "cash_type", "money", "coffee_name"}
+        missing_columns = required_columns.difference(df.columns)
+        if missing_columns:
+            raise ValueError(f"{source} não contém as colunas obrigatórias: {sorted(missing_columns)}")
+
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        df["datetime"] = pd.to_datetime(df["datetime"], errors="coerce")
+        df["money"] = pd.to_numeric(df["money"], errors="coerce")
+        if df[["date", "datetime", "cash_type", "money", "coffee_name"]].isna().any().any():
+            raise ValueError(f"{source} contém datas, valores ou produtos ausentes/inválidos.")
+        if not np.isfinite(df["money"].to_numpy(dtype=float)).all():
+            raise ValueError(f"{source} contém valores de venda não finitos.")
+        if df["coffee_name"].astype("string").str.strip().eq("").any():
+            raise ValueError(f"{source} contém produtos sem identificação.")
         
-        # Tratar a coluna 'card' (nulos = pagamento em dinheiro)
-        df['payment_method'] = df['card'].apply(lambda x: 'Card' if pd.notnull(x) else 'Cash')
+        if "card" not in df:
+            df["card"] = pd.NA
+
+        payment_methods = df["cash_type"].astype("string").str.strip().str.casefold()
+        unknown_methods = set(payment_methods.dropna().unique()) - {"card", "cash"}
+        if unknown_methods:
+            raise ValueError(f"{source} contém meios de pagamento não reconhecidos: {sorted(unknown_methods)}")
+
+        df["payment_method"] = payment_methods.map({"card": "Card", "cash": "Cash"})
+        df["source_file"] = arquivos[source]
         
-        # Extrair hora e dia da semana
-        df['hour'] = df['datetime'].dt.hour
-        df['day_of_week'] = df['datetime'].dt.day_name()
+        df["hour"] = df["datetime"].dt.hour
+        df["day_of_week"] = df["datetime"].dt.day_name()
         
         return df
     except FileNotFoundError:

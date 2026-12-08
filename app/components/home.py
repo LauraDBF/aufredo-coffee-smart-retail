@@ -185,16 +185,16 @@ def render():
 
     with col_graf4:
         with st.container(border=True):
-            st.subheader("Faturamento por Dia da Semana")
-            
-            # Mapeando os dias para PT-BR
-            dias_pt = {'Monday': 'Seg', 'Tuesday': 'Ter', 'Wednesday': 'Qua', 'Thursday': 'Qui', 'Friday': 'Sex', 'Saturday': 'Sáb', 'Sunday': 'Dom'}
-            df_filtered['dia_pt'] = df_filtered['day_of_week'].map(dias_pt)
-            
-            # Ordem correta dos dias
+            st.subheader("Faturamento Médio por Dia Observado da Semana")
             ordem_dias = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
-            
-            vendas_dia = df_filtered.groupby('dia_pt')['money'].sum().reindex(ordem_dias).reset_index()
+            totais_diarios = df_filtered.groupby(
+                df_filtered["date"].dt.normalize()
+            )["money"].sum()
+            medias_dia = totais_diarios.groupby(totais_diarios.index.dayofweek).mean()
+            vendas_dia = pd.DataFrame({
+                "dia_pt": ordem_dias,
+                "money": medias_dia.reindex(range(7)).to_numpy(),
+            })
             
             fig_bar_dias = px.bar(
                 vendas_dia, x='dia_pt', y='money', 
@@ -206,7 +206,7 @@ def render():
             # Insight do melhor e pior dia
             dia_maior_fat = vendas_dia.loc[vendas_dia['money'].idxmax()]
             dia_menor_fat = vendas_dia.loc[vendas_dia['money'].idxmin()]
-            st.success(f"💡 **Insight ({periodo_str}):** O melhor dia foi **{dia_maior_fat['dia_pt']}** (R$ {dia_maior_fat['money']:,.2f}) e o mais fraco foi **{dia_menor_fat['dia_pt']}** (R$ {dia_menor_fat['money']:,.2f}).")
+            st.success(f"💡 **Insight ({periodo_str}):** Entre os dias com registros, a maior média foi **{dia_maior_fat['dia_pt']}** (R$ {dia_maior_fat['money']:,.2f}) e a menor foi **{dia_menor_fat['dia_pt']}** (R$ {dia_menor_fat['money']:,.2f}).")
 
     st.divider()
 

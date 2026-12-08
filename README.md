@@ -4,18 +4,9 @@ O objetivo deste projeto é fornecer um MVP robusto para auxiliar nas operaçõe
 
 ## 🏗️ Arquitetura do Sistema
 
-A arquitetura foi desenhada para ser modular e resiliente, separando a ingestão, o processamento de dados (ETL), a modelagem e a governança de modelos (MLOps).
+O projeto é atualmente um **monólito modular local**: páginas Streamlit separadas, processamento em `src/`, CSVs independentes, SQLite para execuções e arquivos para artefatos de modelos. Algumas fronteiras ainda são incompletas: páginas acessam banco/artefatos diretamente, e funções de estoque permanecem em `model_trainer.py`.
 
-O fluxo de dados segue as seguintes etapas:
-
-1. **Fonte**: Dados brutos em CSV (`data/raw/index_1.csv`).
-2. **Ingestão**: Scripts Python (`src/data_loader.py`) realizam a limpeza e feature engineering.
-3. **Armazenamento**:
-    * _DEV_: Banco SQLite local (`data/local_db/model_observability.db`).
-    * _PRD_: Preparado para escalar para PostgreSQL/BigQuery.
-4. **Processamento**: O pipeline (`src/model_trainer.py`) treina múltiplos modelos usando o **Strategy Pattern** e calcula métricas avançadas (R², MAPE, F1-Score de direção).
-5. **Governança (MLOps)**: O sistema possui um registro de modelos (`models/registry/`) com pastas `prd/` (produção) e `old/` (histórico). A aba de **Observabilidade** permite fazer promoção e rollback visual de modelos.
-6. **Consumo**: Dashboard interativo em Streamlit (`app/main.py`) com 7 abas operacionais.
+O repositório não implementa Airflow, MLflow Tracking, Grafana, Snowflake, PostgreSQL ou BigQuery. A arquitetura atual e uma proposta incremental de modularização estão no [diagrama de arquitetura](./docs/arquitetura.md).
 
 ## 📂 Estrutura do Projeto
 
@@ -33,6 +24,8 @@ O fluxo de dados segue as seguintes etapas:
     │   │   └── tab_tributario.py
     │   └── main.py               # Ponto de entrada e navegação da UI
     │
+    ├── docs/
+    │   └── arquitetura.md        # Fluxos atuais, alvo modular e roadmap
     ├── config/
     │   └── bootstrap.json        # Configurações iniciais
     │
@@ -56,9 +49,11 @@ O fluxo de dados segue as seguintes etapas:
     │   ├── customer_analysis.py
     │   ├── data_loader.py        # Limpeza e Feature Engineering
     │   ├── model_registry.py     # Catálogo de modelos e hiperparâmetros
-    │   ├── model_trainer.py      # Orquestrador de treino (Múltiplos Splits)
-    │   ├── observability_db.py   # Gestão do banco de dados de métricas
-    │   └── pipeline.py           # (Opcional: scripts de orquestração)
+    │   ├── forecasting.py        # Features diárias, métricas e previsões recursivas
+    │   ├── model_trainer.py      # Treino, validação temporal e ciclo de vida
+    │   ├── observability_db.py   # SQLite de execuções e promoções
+    │   ├── model_diagnostics.py  # Recomendações com base nas métricas
+    │   └── sales_analytics.py    # Perfil de dias de pico e vendas
     │
     ├── .gitignore                # Arquivos ignorados (venv, __pycache__, .db, .pkl)
     ├── build_local.sh            # Script de setup automatizado
@@ -86,23 +81,31 @@ A interface abrirá no seu navegador padrão (geralmente http://localhost:8501).
 
 O grande diferencial deste projeto é o ciclo de vida do modelo, gerenciado diretamente pela interface:
 
-1. **Laboratório**: O usuário escolhe os modelos (XGBoost, Random Forest, LightGBM, etc.), ajusta os hiperparâmetros via sliders e clica em "Treinar". O sistema aplica **Validação Cruzada Temporal (Múltiplos Splits)** e gera um ranking com métricas de negócio (F1-Score, MAPE) e um gráfico comparativo de todos os modelos contra o Real.
-2. **Observabilidade**: O usuário visualiza o histórico de treinos, incluindo tempo de treino e parâmetros exatos. Ele pode promover o modelo campeão para produção (o `.pkl` é movido para `prd/`) ou fazer **Rollback** para uma versão anterior (da pasta `old/`).
-3. **Previsão**: A aba de Previsão carrega automaticamente o modelo que está em `prd/`. Ela exibe uma tarja azul indicando qual modelo está ativo e usa técnicas de **Recursive Forecasting** para prever os próximos 30 dias (incluindo os Lags de memória).
+1. **Laboratório**: O usuário seleciona uma fonte separada e compara baselines (média geral, média por dia da semana, dia anterior e sazonal de 7 dias), modelos lineares, Random Forest, Gradient Boosting, XGBoost, LightGBM ou Prophet. A comparação usa três janelas temporais expansivas de 30 dias observados válidos; o holdout final de 30 observações válidas é reservado. A métrica padrão de ranking é WAPE.
+2. **Observabilidade**: O histórico registra fonte, versão de features, métricas e artefato do candidato. A promoção carrega o artefato associado à execução selecionada; rollback restaura em conjunto o modelo e seus metadados.
+3. **Previsão**: A aba carrega o modelo diário promovido, verifica sua fonte e versão de features, apresenta o backtest no holdout registrado e gera previsões recursivas de 7 e 30 dias. Quando disponíveis, os resíduos das três validações temporais delimitam uma faixa empírica nominal de 80%; a cobertura real é medida no holdout e a faixa não antecipa a ocorrência de picos.
+4. **Análise**: A aba compara os dias no percentil superior de faturamento com os demais dias observados, incluindo transações e ticket médio; dias sem registros continuam desconhecidos e não são considerados dias de venda zero.
+
+### Contrato e limites dos dados
+
+- `index_1.csv` e `index_2.csv` são mantidos como fontes separadas. Não some os dados entre os arquivos até confirmar compatibilidade de produto, período, origem e definição das colunas; `index_2.csv` não tem identificador de cartão.
+- Dias sem registros são desconhecidos, não dias com vendas iguais a zero. Os lags usam dias de calendário, e linhas com features incompletas são excluídas do treinamento.
+- Não presumimos país, feriados ou datas de pagamento: essas features só devem ser adicionadas quando a localização e o calendário comercial forem confirmados.
+- O treinamento diário exige pelo menos 150 linhas válidas após a construção das features. O treinamento horário permanece desativado até ser fornecido um calendário de funcionamento confiável.
+- A previsão operacional é bloqueada quando a última observação tem mais de 30 dias; arquivos históricos ainda permitem backtest, mas não justificam uma projeção apresentada como atual.
+- A previsão de demanda atual é de faturamento em dinheiro, não de quantidade de itens. Os painéis de estoque, escala e tributos exibem cenários ou estimativas, não decisões automatizadas derivadas de um modelo de unidades.
+- Modelos criados antes da versão atual de features precisam ser treinados e promovidos novamente antes de serem usados.
 
 ## 🛠️ Governança e Boas Práticas
 
-- **Clean Architecture**: A UI (Streamlit) não acessa o banco de dados ou os arquivos `.pkl` diretamente. Ela consome funções puras dos pacotes `src/`.
+- **Modularização parcial**: as telas são separadas e parte das regras está em `src/`, mas ainda há acesso direto a SQLite/artefatos em componentes Streamlit. A separação em serviços e repositórios está descrita no [roadmap de arquitetura](./docs/arquitetura.md).
 - **Strategy Pattern**: Os modelos são isolados em arquivos individuais (`src/models/`), o que permite adicionar novos algoritmos sem quebrar a página inteira (resiliência).
 - **Tratamento de Exceções**: O carregamento do modelo é blindado. Se o `.pkl` estiver corrompido, a UI avisa o usuário e não quebra.
-- **Testes**: A suíte de testes (pytest) valida o pipeline de dados e o schema do modelo.
+- **Testes**: Execute `pytest` para validar features temporais, métricas e o ciclo de promoção/backtest dos modelos.
 
 ## 💡 Próximos Passos (Roadmap)
 
-- [ ] Integração real da aba de Estoque com o ponto de pedido (Lead Time + Safety Stock).
-- [ ] Deploy no Streamlit Community Cloud.
-- [ ] Substituição do SQLite local por um banco em nuvem (Supabase/PostgreSQL) para persistência de dados no deploy.
-- [ ] Implementação de GridSearch automático no Laboratório.
+O roadmap priorizado, com as dependências entre dados, modularização, análises e operação, está no [documento de arquitetura](./docs/arquitetura.md). A prioridade imediata é atualizar e validar as fontes CSV e alinhar o ambiente instalado com as versões fixadas antes de investir em automação ou infraestrutura de nuvem.
 
 ---
 *Este projeto é uma iniciativa inovadora para otimizar as operações da cafeteria Aufredo, unindo engenharia de dados e inteligência artificial.*

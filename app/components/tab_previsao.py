@@ -1,320 +1,288 @@
-import streamlit as st
-import plotly.graph_objects as go
-import plotly.express as px
-import pandas as pd
-import numpy as np
-import sqlite3
-import os
 import json
+import os
+import pickle
+
 import joblib
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
 from src.data_loader import load_real_data
-from src.model_trainer import backtest_model, PRD_DIR
-from src.observability_db import init_db, DB_PATH
-import warnings
-warnings.filterwarnings('ignore')
+from src.forecasting import (
+    FEATURE_VERSION,
+    MAX_FORECAST_STALENESS_DAYS,
+    apply_residual_interval,
+    recursive_daily_predictions,
+)
+from src.model_trainer import PRD_DIR, backtest_model
+
 
 def render():
-    st.header("📈 Previsão de Demanda e Faturamento")
-    st.markdown("Projeções baseadas na validação do modelo em produção.")
-    
-    df = load_real_data()
-    if df.empty:
-        st.warning("Sem dados.")
+    st.header("📈 Previsão de Faturamento")
+    st.markdown("Projeções diárias usando o modelo promovido e o mesmo pipeline de features do backtest.")
+
+    meta_path = os.path.join(PRD_DIR, "production_metadata.json")
+    model_path = os.path.join(PRD_DIR, "production_model.pkl")
+    if not os.path.exists(meta_path) or not os.path.exists(model_path):
+        st.error("Modelo ou metadados de produção ausentes. Treine e promova um modelo diário.")
         return
 
-    # --- 1. RECUPERANDO A VERSÃO DO MODELO EM PRODUÇÃO ---
-    init_db()
-    conn = sqlite3.connect(DB_PATH)
     try:
-        query_prod = "SELECT * FROM training_runs WHERE status = 'production' ORDER BY timestamp DESC LIMIT 1"
-        df_prod = pd.read_sql_query(query_prod, conn)
-        
-        if not df_prod.empty:
-            prod = df_prod.iloc[0]
-            data_treino = str(prod['timestamp'])[:10] 
-            st.info(f"🤖 **Modelo em Produção (Banco):** {prod['model_name']} | **Data do Treino:** {data_treino} | **R²:** {prod['r2']}")
-        else:
-            st.warning("⚠️ **Modelo em Produção:** Nenhum modelo promovido no banco.")
-    except Exception as e:
-        st.warning(f"Erro ao buscar modelo em produção no banco: {e}")
-    finally:
-        conn.close()
+        with open(meta_path, "r", encoding="utf-8") as file:
+            metadata = json.load(file)
+        model = joblib.load(model_path)
+    except (
+        OSError,
+        ValueError,
+        EOFError,
+        ImportError,
+        AttributeError,
+        pickle.UnpicklingError,
+    ) as exc:
+        st.error(f"Não foi possível carregar o modelo de produção: {exc}")
+        return
 
-    # --- 2. LENDO OS METADADOS DO DISCO ---
-    meta_path = os.path.join(PRD_DIR, "production_metadata.json")
-    nome_modelo_prod = "Modelo Padrão (Fallback)"
-    data_promocao = "N/A"
-    
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, 'r', encoding='utf-8') as f:
-                meta = json.load(f)
-                nome_modelo_prod = meta.get('model_name', 'Desconhecido')
-                data_promocao = meta.get('promoted_at', 'N/A')
-        except Exception as e:
-            st.error(f"Erro ao ler metadados do disco: {e}")
+    if metadata.get("feature_version") != FEATURE_VERSION:
+        st.error("O modelo foi treinado com um schema antigo. Treine e promova novamente antes de prever.")
+        return
+    if metadata.get("granularity") != "daily":
+        st.error("Este painel suporta somente modelos diários.")
+        return
+    source = metadata.get("source", "index_1")
+    if source not in {"index_1", "index_2"}:
+        st.error(f"Fonte inválida nos metadados do modelo: {source}")
+        return
 
-    # --- PARTE 1: BACKTESTING ---
-    st.subheader("🎯 Validação do Modelo (Backtesting)")
-    st.markdown("O modelo é treinado no passado (80% dos dados) e testado no futuro (20% dos dados).")
-    
-    with st.container(border=True):
-        granularidade_bt = st.radio("Granularidade do Backtesting:", ["Diário", "Horário"], horizontal=True)
-        is_hourly_bt = granularidade_bt == "Horário"
-        
-        df_resultado_bt, metricas_bt = backtest_model(
-            df, target_col='money', test_size=0.2, 
-            granularity='hourly' if is_hourly_bt else 'daily'
+    df = load_real_data(source=source)
+    if df.empty:
+        st.warning(f"Sem dados em {source}.csv.")
+        return
+
+    model_name = metadata.get("model_name", "Desconhecido")
+    st.info(
+        f"Modelo em produção: **{model_name}** · Fonte: **{source}.csv** · "
+        f"Promovido em: **{metadata.get('promoted_at', 'N/A')}**"
+    )
+    residual_interval = metadata.get("cv_residual_interval")
+    if residual_interval:
+        st.caption(
+            "A faixa empírica nominal de 80% usa resíduos das três janelas de validação; "
+            "não prevê a data de eventos ou picos, não é uma garantia para totais acumulados "
+            "e sua cobertura deve ser conferida no holdout."
         )
-        
-        is_prophet = nome_modelo_prod == 'Prophet'
-        
-        datas_completas = df['date'] if 'date' in df.columns else df['datetime']
-        df_geral = pd.DataFrame({'Data': pd.to_datetime(datas_completas), 'Real': df['money']})
-        
-        df_geral['Data_Ajustada'] = df_geral['Data'] - pd.Timedelta(hours=4)
-        df_geral['Data_Dia'] = df_geral['Data_Ajustada'].dt.date
-        df_geral_diario = df_geral.groupby('Data_Dia')['Real'].sum().reset_index()
-        df_geral_diario['Data_Dia'] = pd.to_datetime(df_geral_diario['Data_Dia'])
-        
-        index_corte = int(len(df_geral_diario) * 0.8)
-        data_corte = df_geral_diario['Data_Dia'].iloc[index_corte]
-        
-        # --- GRÁFICO DE VISÃO COMPLETA ---
-        st.markdown("#### Visão Geral do Treinamento e Teste")
-        fig_geral = go.Figure()
-        fig_geral.add_trace(go.Scatter(x=df_geral_diario['Data_Dia'], y=df_geral_diario['Real'], mode='lines', name='Faturamento Real', line=dict(color='#D3D3D3', width=2)))
-        fig_geral.add_vline(x=data_corte, line_width=2, line_dash="dash", line_color="#6F4E37", annotation_text="Início do Teste (20%)", annotation_position="top right")
-        
-        df_teste_diario = df_geral_diario[df_geral_diario['Data_Dia'] >= data_corte]
-        fig_geral.add_trace(go.Scatter(x=df_teste_diario['Data_Dia'], y=df_teste_diario['Real'], mode='lines', name='Real (Período de Teste)', line=dict(color='#6F4E37', width=2)))
-        
-        fig_geral.update_layout(template="plotly_white", title="Visão Geral: Divisão de Treino (80%) e Teste (20%)", hovermode="x unified", yaxis_title="Faturamento (R$)", margin=dict(l=20, r=20, t=40, b=20), legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
-        st.plotly_chart(fig_geral, width='stretch')
-        st.divider()
-
-        # --- GRÁFICO DE BACKTESTING DETALHADO ---
-        st.markdown("#### Detalhamento do Backtesting (Período de Teste)")
-        
-        if not is_prophet:
-            df_resultado_bt['Data_Ajustada'] = pd.to_datetime(df_resultado_bt['Data']) - pd.Timedelta(hours=4)
-            df_resultado_bt['Data_Dia'] = df_resultado_bt['Data_Ajustada'].dt.date
-            df_bt_plot_agrupado = df_resultado_bt.groupby('Data_Dia')[['Real', 'Previsto']].sum().reset_index()
-            df_bt_plot_agrupado['Data_Dia'] = pd.to_datetime(df_bt_plot_agrupado['Data_Dia'])
-            x_plot, y_real, y_prev = df_bt_plot_agrupado['Data_Dia'], df_bt_plot_agrupado['Real'], df_bt_plot_agrupado['Previsto']
-        else:
-            df_resultado_bt['Data'] = pd.to_datetime(df_resultado_bt['Data'])
-            x_plot, y_real, y_prev = df_resultado_bt['Data'], df_resultado_bt['Real'], df_resultado_bt['Previsto']
-        
-        fig_bt = go.Figure()
-        fig_bt.add_trace(go.Scatter(x=x_plot, y=y_real, mode='lines', name='Real (Histórico)', line=dict(color='#6F4E37', width=2)))
-        fig_bt.add_trace(go.Scatter(x=x_plot, y=y_prev, mode='lines', name='Previsto pelo Modelo', line=dict(color='#D2B48C', width=2, dash='dot')))
-        
-        fig_bt.update_layout(
-            template="plotly_white", 
-            title=f"Backtesting: Real vs Previsto ({nome_modelo_prod})", 
-            hovermode="x unified", 
-            yaxis_title="Faturamento (R$)"
-        )
-        st.plotly_chart(fig_bt, width='stretch')
-        
-        with st.expander("Ver dados brutos (Backtesting)"):
-            st.info("💡 **Insight:** A tabela mostra as transações horárias, mas o gráfico acima foi agrupado por dia para facilitar a comparação.")
-            df_bt_display = df_resultado_bt.copy()
-            df_bt_display['Data'] = pd.to_datetime(df_bt_display['Data']).dt.strftime('%d/%m/%Y %H:%M')
-            df_bt_display = df_bt_display.sort_values('Data')
-            df_bt_display = df_bt_display[['Data', 'Real', 'Previsto']].rename(columns={'Real': 'Venda Real (R$)', 'Previsto': 'Venda Prevista (R$)'})
-            st.dataframe(df_bt_display.style.format({"Venda Real (R$)": "R$ {:.2f}", "Venda Prevista (R$)": "R$ {:.2f}"}), width='stretch', hide_index=True)
-        
-        col_m1, col_m2, col_m3 = st.columns(3)
-        col_m1.metric("Erro Médio (MAE)", f"R$ {metricas_bt['mae']}")
-        col_m2.metric("Erro Quadrático (RMSE)", f"R$ {metricas_bt['rmse']}")
-        col_m3.metric("Poder Explicativo (R²)", f"{metricas_bt['r2']}")
-
-    st.divider()
-
-    # --- PARTE 2: PROJEÇÕES FUTURAS ---
-    st.subheader("🔮 Projeções Futuras")
-    
-    prod_model_path = os.path.join(PRD_DIR, "production_model.pkl")
-    model_prod = None
-    is_prophet_prod = False
-    
-    if os.path.exists(prod_model_path):
-        try:
-            model_prod = joblib.load(prod_model_path)
-            if model_prod.__class__.__name__ == 'Prophet':
-                is_prophet_prod = True
-        except Exception as e:
-            st.error(f"Erro ao carregar o modelo em produção: {e}")
-
-    if model_prod is None:
-        st.error("🚫 **Projeção indisponível.** Nenhum modelo em produção foi encontrado.")
     else:
-        # Seletor de Granularidade da Previsão
-        granularidade_prev = st.radio("Granularidade da Previsão:", ["Diário", "Horário"], horizontal=True)
-        is_hourly_prev = granularidade_prev == "Horário"
-        
-        df_diario = df.groupby('date')['money'].sum().reset_index().sort_values('date')
-        ultima_data = df_diario['date'].max()
-        
-        def gerar_grafico_projecao(dias, titulo, is_hourly=False):
-            if is_hourly:
-                # Lógica Horária
-                ultima_data_hora = df['datetime'].max()
-                datas_futuras = pd.date_range(start=ultima_data_hora + pd.Timedelta(hours=1), periods=dias*24, freq='h')
-                historico_recente = df.groupby(df['datetime'].dt.floor('h'))['money'].sum().tail(24).tolist()
-                
-                features_modelo = ['hour', 'day_of_week', 'month', 'day', 'is_weekend', 'is_payday', 'is_chuva', 'temperature_2m', 'lag_1h', 'lag_24h', 'rolling_mean_3h']
-                previsao = []
-                
-                for i, data_futura in enumerate(datas_futuras):
-                    df_futuro = pd.DataFrame({'datetime': [data_futura]})
-                    df_futuro['hour'] = df_futuro['datetime'].dt.hour
-                    df_futuro['day_of_week'] = df_futuro['datetime'].dt.dayofweek
-                    df_futuro['month'] = df_futuro['datetime'].dt.month
-                    df_futuro['day'] = df_futuro['datetime'].dt.day
-                    df_futuro['is_weekend'] = df_futuro['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
-                    df_futuro['is_payday'] = df_futuro['day'].apply(lambda x: 1 if x in [5, 20] else 0)
-                    df_futuro['is_chuva'] = 0 
-                    df_futuro['temperature_2m'] = 20.0
-                    df_futuro['lag_1h'] = historico_recente[-1] if len(historico_recente) >= 1 else 0
-                    df_futuro['lag_24h'] = historico_recente[-24] if len(historico_recente) >= 24 else historico_recente[0]
-                    df_futuro['rolling_mean_3h'] = np.mean(historico_recente[-3:]) if len(historico_recente) >= 3 else np.mean(historico_recente)
-                    
-                    pred_valor = model_prod.predict(df_futuro[features_modelo])[0]
-                    historico_recente.append(pred_valor)
-                    previsao.append(pred_valor)
-                
-                df_previsao_raw = pd.DataFrame({'Data': datas_futuras, 'Faturamento_Previsto': previsao})
-                df_prev_diario = df_previsao_raw.groupby(df_previsao_raw['Data'].dt.date)['Faturamento_Previsto'].sum().reset_index()
-                x_prev = df_prev_diario['Data']
-                y_prev = df_prev_diario['Faturamento_Previsto']
-            
-            else:
-                # Lógica Diária (CORRIGIDA)
-                ultima_data = df['date'].max()
-                datas_futuras = pd.date_range(start=ultima_data + pd.Timedelta(days=1), periods=dias)
-                historico_recente = df.groupby('date')['money'].sum().tail(30).tolist()
-                
-                # Pega as features que o modelo espera
-                if hasattr(model_prod, 'feature_names_in_'):
-                    features_modelo = list(model_prod.feature_names_in_)
-                else:
-                    features_modelo = ['day_of_week', 'month', 'day', 'is_weekend', 'lag_1', 'lag_7', 'rolling_mean_7', 'is_payday', 'is_holiday']
-                
-                previsao = []
-                
-                for i, data_futura in enumerate(datas_futuras):
-                    df_futuro = pd.DataFrame({'date': [data_futura]})
-                    df_futuro['day_of_week'] = df_futuro['date'].dt.dayofweek
-                    df_futuro['month'] = df_futuro['date'].dt.month
-                    df_futuro['day'] = df_futuro['date'].dt.day
-                    df_futuro['is_weekend'] = df_futuro['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
-                    df_futuro['is_payday'] = df_futuro['day'].apply(lambda x: 1 if x in [5, 20] else 0)
-                    df_futuro['is_holiday'] = 0 # Simulando sem feriados
-                    
-                    # Lags Diários (protegidos contra índice fora do range)
-                    df_futuro['lag_1'] = historico_recente[-1] if len(historico_recente) >= 1 else 0
-                    df_futuro['lag_7'] = historico_recente[-7] if len(historico_recente) >= 7 else historico_recente[0]
-                    df_futuro['rolling_mean_7'] = np.mean(historico_recente[-7:]) if len(historico_recente) >= 7 else np.mean(historico_recente)
-                    
-                    pred_valor = model_prod.predict(df_futuro[features_modelo])[0]
-                    historico_recente.append(pred_valor)
-                    previsao.append(pred_valor)
-                
-                df_previsao_raw = pd.DataFrame({'Data': datas_futuras, 'Faturamento_Previsto': previsao})
-                x_prev = df_previsao_raw['Data']
-                y_prev = df_previsao_raw['Faturamento_Previsto']
-            
-            fig = go.Figure()
-            df_recente = df.groupby('date')['money'].sum().reset_index().tail(30)
-            fig.add_trace(go.Scatter(x=df_recente['date'], y=df_recente['money'], name="Histórico Recente", line=dict(color='#6F4E37')))
-            fig.add_trace(go.Scatter(x=x_prev, y=y_prev, name="Previsão", line=dict(color='#A67B5B', dash='dash')))
-            fig.update_layout(template="plotly_white", title=titulo, yaxis_title="Faturamento (R$)", hovermode="x unified")
-            
-            return fig, sum(previsao), df_previsao_raw
+        st.info("Este modelo não registra resíduos de validação; treine e promova novamente para obter uma faixa de incerteza.")
+    st.warning(
+        "Os dias sem registros são desconhecidos, não zero vendas. A projeção diária não aplica "
+        "calendário de abertura/fechamento; valide essa premissa antes de usá-la operacionalmente."
+    )
 
-        # Gráficos de Contexto
-        st.markdown("#### Entendendo o Modelo")
-        col_ctx1, col_ctx2 = st.columns(2)
-        
-        with col_ctx1:
-            with st.container(border=True):
-                st.markdown("**📈 Tendência de Faturamento (Média Móvel 7 dias)**")
-                df_diario['media_movel'] = df_diario['money'].rolling(window=7).mean()
-                fig_tend = go.Figure()
-                fig_tend.add_trace(go.Scatter(x=df_diario['date'], y=df_diario['media_movel'], name="Tendência", line=dict(color='#5C4033', width=3)))
-                fig_tend.update_layout(template="plotly_white", margin=dict(l=0, r=0, t=10, b=0), height=250)
-                st.plotly_chart(fig_tend, width='stretch')
-                if len(df_diario) >= 60:
-                    ultimos_30 = df_diario['money'].tail(30).mean()
-                    anteriores_30 = df_diario['money'].tail(60).head(30).mean()
-                    variacao = ((ultimos_30 - anteriores_30) / anteriores_30) * 100
-                    if variacao > 0: st.success(f"💡 **Insight:** A tendência é de **crescimento**. O faturamento médio diário dos últimos 30 dias é {variacao:.1f}% maior que no mês anterior.")
-                    else: st.warning(f"💡 **Insight:** A tendência é de **queda**. O faturamento médio diário dos últimos 30 dias caiu {abs(variacao):.1f}% em relação ao mês anterior.")
+    st.subheader("Backtesting temporal")
+    try:
+        result, metrics = backtest_model(df, target_col="money", granularity="daily")
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        st.error(f"Backtesting indisponível: {exc}")
+        return
 
-        with col_ctx2:
-            with st.container(border=True):
-                st.markdown("**📊 Sazonalidade Semanal (Dias da Semana)**")
-                dias_nomes = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
-                df_diario['dia_semana'] = df_diario['date'].dt.dayofweek
-                media_por_dia = df_diario.groupby('dia_semana')['money'].mean().reset_index()
-                media_por_dia['Dia'] = media_por_dia['dia_semana'].map(lambda x: dias_nomes[x])
-                fig_saz = px.bar(media_por_dia, x='Dia', y='money', color='money', color_continuous_scale=['#D2B48C', '#5C4033'], labels={'money': 'Média (R$)'})
-                fig_saz.update_layout(template="plotly_white", coloraxis_showscale=False, margin=dict(l=0, r=0, t=10, b=0), height=250)
-                st.plotly_chart(fig_saz, width='stretch')
-                idx_max = media_por_dia['money'].idxmax()
-                idx_min = media_por_dia['money'].idxmin()
-                dia_forte = media_por_dia.loc[idx_max, 'Dia']
-                dia_fraco = media_por_dia.loc[idx_min, 'Dia']
-                st.success(f"💡 **Insight:** O dia mais forte é **{dia_forte}** e o mais fraco é **{dia_fraco}**.")
+    daily = df.groupby("date")["money"].sum().sort_index()
+    cutoff = pd.to_datetime(result["Data"]).min()
+    overview = go.Figure()
+    overview.add_trace(go.Scatter(x=daily.index, y=daily.values, mode="lines", name="Real"))
+    overview.add_vline(
+        x=cutoff,
+        line_width=2,
+        line_dash="dash",
+        line_color="#6F4E37",
+        annotation_text="Início do holdout",
+    )
+    overview.update_layout(
+        template="plotly_white",
+        title="Histórico e holdout final",
+        yaxis_title="Valor registrado (R$)",
+        hovermode="x unified",
+    )
+    st.plotly_chart(overview, width="stretch")
 
-        # Detalhamento das Previsões
-        st.markdown("#### Detalhamento das Previsões")
-        col_prev1, col_prev2 = st.columns(2)
-        
-        with col_prev1:
-            with st.container(border=True):
-                fig_7, total_7, df_raw_7 = gerar_grafico_projecao(7, "Curto Prazo (7 dias)", is_hourly=is_hourly_prev)
-                st.plotly_chart(fig_7, width='stretch')
-                with st.expander("Ver dados brutos (7d)"):
-                    df_display_7d = df_raw_7.copy()
-                    df_display_7d['Data'] = pd.to_datetime(df_display_7d['Data']).dt.strftime('%d/%m/%Y %H:%M')
-                    st.dataframe(df_display_7d.style.format({"Faturamento_Previsto": "R$ {:.2f}"}), width='stretch')
-                st.metric("Faturamento Previsto (7d)", f"R$ {total_7:,.2f}")
-                media_7d_historica = df_diario['money'].tail(7).sum()
-                variacao_7d = ((total_7 - media_7d_historica) / media_7d_historica) * 100 if media_7d_historica > 0 else 0
-                if variacao_7d > 0: st.success(f"💡 **Insight:** A previsão para os próximos 7 dias é **{variacao_7d:.1f}% maior** que o faturamento da última semana.")
-                else: st.info(f"💡 **Insight:** A previsão para os próximos 7 dias é **{abs(variacao_7d):.1f}% menor** que o faturamento da última semana.")
+    backtest = go.Figure()
+    backtest.add_trace(
+        go.Scatter(x=result["Data"], y=result["Real"], mode="lines", name="Real")
+    )
+    if "Limite inferior" in result:
+        backtest.add_trace(
+            go.Scatter(
+                x=result["Data"],
+                y=result["Limite inferior"],
+                name="Limite inferior da faixa",
+                line={"width": 0},
+                showlegend=False,
+            )
+        )
+        backtest.add_trace(
+            go.Scatter(
+                x=result["Data"],
+                y=result["Limite superior"],
+                name="Faixa empírica nominal de 80%",
+                fill="tonexty",
+                fillcolor="rgba(166, 123, 91, 0.18)",
+                line={"width": 0},
+            )
+        )
+    backtest.add_trace(
+        go.Scatter(
+            x=result["Data"],
+            y=result["Previsto"],
+            mode="lines",
+            name="Previsto recursivo",
+            line={"dash": "dot"},
+        )
+    )
+    backtest.update_layout(
+        template="plotly_white",
+        title=f"Holdout final: real vs. previsto ({model_name})",
+        yaxis_title="Valor registrado (R$)",
+        hovermode="x unified",
+    )
+    st.plotly_chart(backtest, width="stretch")
 
-        with col_prev2:
-            with st.container(border=True):
-                fig_30, total_30, df_raw_30 = gerar_grafico_projecao(30, "Médio Prazo (30 dias)", is_hourly=is_hourly_prev)
-                st.plotly_chart(fig_30, width='stretch')
-                with st.expander("Ver dados brutos (30d)"):
-                    df_display_30d = df_raw_30.copy()
-                    df_display_30d['Data'] = pd.to_datetime(df_display_30d['Data']).dt.strftime('%d/%m/%Y %H:%M')
-                    st.dataframe(df_raw_30.style.format({"Faturamento_Previsto": "R$ {:.2f}"}), width='stretch')
-                st.metric("Faturamento Previsto (30d)", f"R$ {total_30:,.2f}")
-                st.session_state['faturamento_previsto_30d'] = total_30
-                media_30d_historica = df_diario['money'].tail(30).sum()
-                variacao_30d = ((total_30 - media_30d_historica) / media_30d_historica) * 100 if media_30d_historica > 0 else 0
-                if variacao_30d > 0: st.success(f"💡 **Insight:** Projeção otimista! O próximo mês deve faturar **{variacao_30d:.1f}% a mais** que o mês atual.")
-                else: st.warning(f"💡 **Insight:** Projeção de cautela. O próximo mês deve faturar **{abs(variacao_30d):.1f}% a menos** que o mês atual.")
+    metric_columns = st.columns(4)
+    metric_columns[0].metric("MAE", f"R$ {metrics['mae']}")
+    metric_columns[1].metric("RMSE", f"R$ {metrics['rmse']}")
+    metric_columns[2].metric("R²", str(metrics["r2"]))
+    metric_columns[3].metric("WAPE", f"{metrics['wape']}%")
+    if "interval_coverage" in metrics:
+        interval_columns = st.columns(2)
+        interval_columns[0].metric(
+            "Cobertura observada da faixa",
+            f"{metrics['interval_coverage']}%",
+            help="Percentual do holdout final contido entre os limites empíricos.",
+        )
+        interval_columns[1].metric(
+            "Largura média da faixa",
+            f"R$ {metrics['interval_mean_width']}",
+            help="Distância média entre os limites inferior e superior no holdout.",
+        )
 
-    # --- PARTE 3: IMPACTO TRIBUTÁRIO ---
-    st.divider()
-    st.subheader("💰 Estimativa de Impacto Tributário")
-    st.info("💡 Para uma simulação mais completa, acesse a aba **💰 Tributário** no menu lateral.")
-    
-    if 'total_30' in locals():
-        with st.container(border=True):
-            aliquota = st.slider("Ajuste a Alíquota Média de Imposto (%)", min_value=1.0, max_value=30.0, value=12.0, step=0.5) / 100
-            imposto_30 = total_30 * aliquota
-            faturamento_liquido = total_30 - imposto_30
-            col_t1, col_t2, col_t3 = st.columns(3)
-            col_t1.metric("Faturamento Bruto (30d)", f"R$ {total_30:,.2f}")
-            col_t2.metric(f"Imposto Estimado ({aliquota*100}%)", f"- R$ {imposto_30:,.2f}", delta_color="inverse")
-            col_t3.metric("Faturamento Líquido", f"R$ {faturamento_liquido:,.2f}")
-            st.success(f"💡 **Insight:** Com a alíquota de {aliquota*100}%, você precisará reservar **R$ {imposto_30:,.2f}** do faturamento bruto previsto apenas para impostos.")
+    with st.expander("Detalhes do holdout"):
+        display = result.copy()
+        display["Data"] = pd.to_datetime(display["Data"]).dt.strftime("%d/%m/%Y")
+        formats = {"Real": "R$ {:.2f}", "Previsto": "R$ {:.2f}"}
+        if "Limite inferior" in display:
+            formats.update(
+                {"Limite inferior": "R$ {:.2f}", "Limite superior": "R$ {:.2f}"}
+            )
+        st.dataframe(
+            display.style.format(formats),
+            hide_index=True,
+            width="stretch",
+        )
+
+    daily_frame = daily.rename("money").reset_index()
+    latest_date = pd.Timestamp(daily.index.max()).normalize()
+    age_days = (pd.Timestamp.now().normalize() - latest_date).days
+    if age_days > MAX_FORECAST_STALENESS_DAYS:
+        st.error(
+            f"Os dados terminam em {latest_date:%d/%m/%Y} ({age_days} dias atrás). "
+            "Com esses CSVs não é possível gerar uma previsão confiável para o período atual. "
+            "Atualize a fonte antes de usar previsões em decisões operacionais."
+        )
+        st.session_state.pop("previsao_30d_df", None)
+        st.session_state.pop("faturamento_previsto_30d", None)
+        st.session_state.pop("ticket_medio", None)
+        return
+
+    st.subheader("Projeções após a última data disponível")
+    history = daily.reindex(
+        pd.date_range(daily.index.min(), latest_date, freq="D")
+    )
+
+    try:
+        forecasts = {}
+        for horizon in (7, 30):
+            future_dates = pd.date_range(
+                latest_date + pd.Timedelta(days=1), periods=horizon, freq="D"
+            )
+            values = recursive_daily_predictions(
+                model,
+                history,
+                future_dates,
+                prophet=model.__class__.__name__ == "Prophet",
+            )
+            forecast_data = {"Data": future_dates, "Faturamento_Previsto": values}
+            if residual_interval:
+                lower, upper = apply_residual_interval(values, residual_interval)
+                forecast_data["Limite inferior"] = lower
+                forecast_data["Cenário alto"] = upper
+            forecasts[horizon] = pd.DataFrame(forecast_data)
+    except ValueError as exc:
+        st.error(f"Projeção indisponível: {exc}")
+        return
+
+    recent = daily_frame.tail(30)
+    for horizon in (7, 30):
+        forecast = forecasts[horizon]
+        fig = go.Figure()
+        fig.add_trace(
+            go.Scatter(
+                x=recent["date"],
+                y=recent["money"],
+                name="Histórico recente",
+                line={"color": "#6F4E37"},
+            )
+        )
+        if "Limite inferior" in forecast:
+            fig.add_trace(
+                go.Scatter(
+                    x=forecast["Data"],
+                    y=forecast["Limite inferior"],
+                    name="Limite inferior da faixa",
+                    line={"width": 0},
+                    showlegend=False,
+                )
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=forecast["Data"],
+                    y=forecast["Cenário alto"],
+                    name="Faixa empírica nominal de 80%",
+                    fill="tonexty",
+                    fillcolor="rgba(166, 123, 91, 0.18)",
+                    line={"width": 0},
+                )
+            )
+        fig.add_trace(
+            go.Scatter(
+                x=forecast["Data"],
+                y=forecast["Faturamento_Previsto"],
+                name="Previsão",
+                line={"color": "#A67B5B", "dash": "dash"},
+            )
+        )
+        fig.update_layout(
+            template="plotly_white",
+            title=f"Próximos {horizon} dias",
+            yaxis_title="Valor registrado (R$)",
+            hovermode="x unified",
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.metric(
+            f"Total previsto ({horizon} dias)",
+            f"R$ {forecast['Faturamento_Previsto'].sum():,.2f}",
+        )
+
+        with st.expander(f"Ver valores previstos ({horizon} dias)"):
+            formats = {"Faturamento_Previsto": "R$ {:.2f}"}
+            if "Limite inferior" in forecast:
+                formats.update(
+                    {"Limite inferior": "R$ {:.2f}", "Cenário alto": "R$ {:.2f}"}
+                )
+            st.dataframe(
+                forecast.style.format(formats),
+                hide_index=True,
+                width="stretch",
+            )
+
+    st.session_state["previsao_30d_df"] = forecasts[30].copy()
+    st.session_state["faturamento_previsto_30d"] = float(
+        forecasts[30]["Faturamento_Previsto"].sum()
+    )
+    st.session_state["ticket_medio"] = float(df["money"].mean())

@@ -6,6 +6,12 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.ipynb_checkpoints/
+
+# Ambientes locais e segredos
+.env
+.env.*
+!.env.example
 
 # --- Streamlit ---
 .streamlit/secrets.toml
@@ -20,8 +26,25 @@ data/local_db/*.sqlite3
 # Você não deve subir os .pkl para o GitHub. Eles devem ser gerados.
 models/registry/**/*.pkl
 models/registry/**/*.json
+models/registry/**/*.joblib
 
 # --- Arquivos Temporários e de Sistema ---
 .DS_Store
 Thumbs.db
 *.log
+*_export.csv
+
+# Cache de clima gerado por src/weather_utils.py
+data/weather_raw_openmeteo.json
+data/weather_hourly.csv
+
+# Cobertura, ferramentas e builds locais
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.tox/
+build/
+dist/
+*.egg-info/

@@ -6,18 +6,20 @@ from src.model_trainer import calcular_necessidade_estoque, predict_stock, BOM_C
 
 def render():
     st.header("📦 Gestão de Estoque Inteligente")
-    st.markdown("Use a previsão de vendas para calcular a necessidade de insumos e evitar rupturas de estoque.")
+    st.markdown("Simule o consumo de insumos a partir de quantidades informadas manualmente.")
+    st.warning(
+        "O modelo atual prevê valor monetário, não unidades por produto. "
+        "Esta aba é uma simulação manual e não deve ser interpretada como previsão operacional."
+    )
     
     st.divider()
     
-    # --- 1. DADOS DE PREVISÃO DE VENDAS (Simulados) ---
-    st.subheader("📊 Previsão de Vendas por Produto (Próximos 30 dias)")
-    st.caption("Ajuste os valores abaixo para simular diferentes cenários de vendas.")
-    
-    # Exemplo de previsão simulada (Pode ser substituída pela previsão real no futuro)
+    st.subheader("📊 Cenário manual de vendas (próximos 30 dias)")
+    st.caption("Informe uma hipótese de quantidade por produto; não há dados de unidades vendidas no CSV.")
+
     previsao_vendas = pd.DataFrame({
-        'coffee_name': ['Americano', 'Latte', 'Cappuccino', 'Americano with Milk', 'Cortado'],
-        'quantidade': [820, 790, 480, 450, 260]
+        "coffee_name": list(BOM_CAFES),
+        "quantidade": [0] * len(BOM_CAFES),
     })
     
     previsao_vendas_edit = st.data_editor(
@@ -57,46 +59,53 @@ def render():
     
     with col_p1:
         st.markdown("**Estoque Atual (Insumos)**")
-        estoque_cafe = st.number_input("Café em Estoque (kg)", min_value=0.0, value=5.0, step=1.0)
-        estoque_leite = st.number_input("Leite em Estoque (L)", min_value=0.0, value=10.0, step=1.0)
-        estoque_acucar = st.number_input("Açúcar em Estoque (kg)", min_value=0.0, value=2.0, step=0.5)
+        estoque_cafe = st.number_input("Café em Estoque (kg)", min_value=0.0, value=0.0, step=1.0)
+        estoque_leite = st.number_input("Leite em Estoque (L)", min_value=0.0, value=0.0, step=1.0)
+        estoque_acucar = st.number_input("Açúcar em Estoque (kg)", min_value=0.0, value=0.0, step=0.5)
     
     with col_p2:
         st.markdown("**Parâmetros do Fornecedor**")
         lead_time_dias = st.number_input("Lead Time de Entrega (dias)", min_value=1, value=7, step=1)
         safety_stock_pct = st.slider("Margem de Segurança (%)", min_value=10, max_value=50, value=20, step=5)
     
-    # Cálculos de Ponto de Pedido
+    # Demanda e segurança são expressas nas mesmas unidades dos insumos.
     demanda_diaria_cafe = necessidade['Café (kg)'][0] / 30
-    reorder_cafe = (demanda_diaria_cafe * lead_time_dias) + (demanda_diaria_cafe * (safety_stock_pct / 100))
-    
     demanda_diaria_leite = necessidade['Leite (L)'][0] / 30
-    reorder_leite = (demanda_diaria_leite * lead_time_dias) + (demanda_diaria_leite * (safety_stock_pct / 100))
-    
     demanda_diaria_acucar = necessidade['Açúcar (kg)'][0] / 30
-    reorder_acucar = (demanda_diaria_acucar * lead_time_dias) + (demanda_diaria_acucar * (safety_stock_pct / 100))
+    stock_cafe = predict_stock(
+        demanda_diaria_cafe, lead_time_dias,
+        demanda_diaria_cafe * lead_time_dias * safety_stock_pct / 100, estoque_cafe,
+    )
+    stock_leite = predict_stock(
+        demanda_diaria_leite, lead_time_dias,
+        demanda_diaria_leite * lead_time_dias * safety_stock_pct / 100, estoque_leite,
+    )
+    stock_acucar = predict_stock(
+        demanda_diaria_acucar, lead_time_dias,
+        demanda_diaria_acucar * lead_time_dias * safety_stock_pct / 100, estoque_acucar,
+    )
     
     st.markdown("#### 🚨 Alertas de Compra")
     col_alert1, col_alert2, col_alert3 = st.columns(3)
     
     with col_alert1:
-        st.metric("Ponto de Pedido - Café", f"{round(reorder_cafe, 2)} kg")
-        if estoque_cafe < reorder_cafe:
-            st.error(f"🔴 Estoque Baixo! Compre {round(reorder_cafe - estoque_cafe, 2)} kg")
+        st.metric("Ponto de Pedido - Café", f"{round(stock_cafe['reorder_point'], 2)} kg")
+        if stock_cafe["alert"]:
+            st.error(f"🔴 Cenário abaixo do ponto de pedido. Repor {round(stock_cafe['order_quantity'], 2)} kg")
         else:
             st.success("🟢 Estoque OK")
     
     with col_alert2:
-        st.metric("Ponto de Pedido - Leite", f"{round(reorder_leite, 2)} L")
-        if estoque_leite < reorder_leite:
-            st.error(f"🔴 Estoque Baixo! Compre {round(reorder_leite - estoque_leite, 2)} L")
+        st.metric("Ponto de Pedido - Leite", f"{round(stock_leite['reorder_point'], 2)} L")
+        if stock_leite["alert"]:
+            st.error(f"🔴 Cenário abaixo do ponto de pedido. Repor {round(stock_leite['order_quantity'], 2)} L")
         else:
             st.success("🟢 Estoque OK")
     
     with col_alert3:
-        st.metric("Ponto de Pedido - Açúcar", f"{round(reorder_acucar, 2)} kg")
-        if estoque_acucar < reorder_acucar:
-            st.error(f"🔴 Estoque Baixo! Compre {round(reorder_acucar - estoque_acucar, 2)} kg")
+        st.metric("Ponto de Pedido - Açúcar", f"{round(stock_acucar['reorder_point'], 2)} kg")
+        if stock_acucar["alert"]:
+            st.error(f"🔴 Cenário abaixo do ponto de pedido. Repor {round(stock_acucar['order_quantity'], 2)} kg")
         else:
             st.success("🟢 Estoque OK")
     

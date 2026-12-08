@@ -5,14 +5,25 @@ import json
 import pandas as pd
 import numpy as np
 from datetime import datetime
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score, accuracy_score, precision_score, recall_score, f1_score
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
 from src.observability_db import init_db, DB_PATH
 import sqlite3
+import pickle
 import shutil
+import copy
+import uuid
 from src.model_registry import MODELOS_DISPONIVEIS
 import time
-import holidays
-from prophet import Prophet
+from src.forecasting import (
+    DAILY_FEATURES,
+    build_daily_training_data,
+    apply_residual_interval,
+    empirical_residual_interval,
+    expanding_window_splits,
+    recursive_daily_predictions,
+    regression_metrics,
+    FEATURE_VERSION,
+)
 
 # Caminhos base do projeto
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,9 +32,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS_DIR = os.path.join(BASE_DIR, "models", "registry")
 PRD_DIR = os.path.join(MODELS_DIR, "prd")      # Onde ficam os modelos em produção
 OLD_DIR = os.path.join(MODELS_DIR, "old")      # Onde ficam os modelos antigos (histórico)
+CANDIDATE_DIR = os.path.join(MODELS_DIR, "candidates")
 
 # Garante que as pastas existam
-for pasta in [MODELS_DIR, PRD_DIR, OLD_DIR]:
+for pasta in [MODELS_DIR, PRD_DIR, OLD_DIR, CANDIDATE_DIR]:
     if not os.path.exists(pasta):
         os.makedirs(pasta)
 
@@ -84,17 +96,10 @@ def load_model_safely(model_name: str, expected_features: list):
     return model
 
 def calcular_metricas_completas(y_true, y_pred):
-    """Calcula um espectro abrangente de métricas de regressão e classificação (direção)."""
-    y_true = np.array(y_true)
-    y_pred = np.array(y_pred)
-    
-    mae = mean_absolute_error(y_true, y_pred)
-    rmse = np.sqrt(mean_squared_error(y_true, y_pred))
-    r2 = r2_score(y_true, y_pred)
-    
-    epsilon = 1e-10
-    mape = np.mean(np.abs((y_true - y_pred) / (y_true + epsilon))) * 100
-    vies = np.mean(y_pred - y_true)
+    """Calcula métricas de regressão e direção para comparação."""
+    metricas = regression_metrics(y_true, y_pred)
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
     
     if len(y_true) > 1:
         y_true_dir = (np.diff(y_true) > 0).astype(int)
@@ -107,374 +112,505 @@ def calcular_metricas_completas(y_true, y_pred):
     else:
         acuracia = precisao = recall = f1 = 0.0
         
-    return {
-        "MAE": round(mae, 2),
-        "RMSE": round(rmse, 2),
-        "R²": round(r2, 4),
-        "MAPE (%)": round(mape, 2),
-        "Viés (R$)": round(vies, 2),
+    metricas.update({
         "Acurácia (Direção)": round(acuracia * 100, 2),
         "Precisão (Dir.)": round(precisao * 100, 2),
         "Recall (Dir.)": round(recall * 100, 2),
-        "F1-Score (Dir.)": round(f1 * 100, 2)
-    }
+        "F1-Score (Dir.)": round(f1 * 100, 2),
+    })
+    return metricas
 
 def train_and_compare_models_daily(df_raw: pd.DataFrame, target_col: str = 'money', models_config: dict = None):
     """Treina modelos com granularidade DIÁRIA."""
     init_db()
-    
-    df_daily = df_raw.groupby('date')[target_col].sum().reset_index()
-    df_daily = df_daily.sort_values('date').reset_index(drop=True)
-    
-    df_daily['day_of_week'] = df_daily['date'].dt.dayofweek
-    df_daily['month'] = df_daily['date'].dt.month
-    df_daily['day'] = df_daily['date'].dt.day
-    df_daily['is_weekend'] = df_daily['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
-    df_daily['is_payday'] = df_daily['date'].dt.day.apply(lambda x: 1 if x in [5, 20] else 0)
-    
-    br_holidays = holidays.Brazil()
-    df_daily['is_holiday'] = df_daily['date'].dt.date.apply(lambda x: 1 if x in br_holidays else 0)
-    
-    df_daily['lag_1'] = df_daily[target_col].shift(1)
-    df_daily['lag_7'] = df_daily[target_col].shift(7)
-    df_daily['rolling_mean_7'] = df_daily[target_col].shift(1).rolling(window=7).mean()
-    
-    df_daily = df_daily.dropna().reset_index(drop=True)
-    df_daily['ds'] = df_daily['date']
-    df_daily['y'] = df_daily[target_col]
+    if not models_config:
+        raise ValueError("Selecione ao menos um modelo para treinamento.")
 
-    splits = [0.6, 0.7, 0.8]
-    features = ['day_of_week', 'month', 'day', 'is_weekend', 'lag_1', 'lag_7', 'rolling_mean_7', 'is_payday', 'is_holiday']
-    
-    results, trained_models = {}, {}
-    
-    split_idx_final = int(len(df_daily) * 0.8)
-    df_base_grafico = df_daily.iloc[split_idx_final:].copy()
-    dados_teste_grafico_final = pd.DataFrame({'Data': df_base_grafico['date'], 'Real': df_base_grafico['y']})
+    df_daily = build_daily_training_data(df_raw, target_col)
+    if len(df_daily) < 150:
+        raise ValueError(
+            "Histórico insuficiente para três validações temporais de 30 observações, "
+            "uma janela inicial de 30 e um holdout final de 30; são necessárias ao menos "
+            "150 observações diárias válidas."
+        )
+
+    splits = expanding_window_splits(len(df_daily), horizon=30, n_splits=3)
+    holdout_start = len(df_daily) - 30
+    df_train_final = df_daily.iloc[:holdout_start]
+    if len(df_train_final) < 10:
+        raise ValueError("Histórico insuficiente para reservar o holdout final de 30 observações.")
+
+    raw_daily = df_raw[["date", target_col]].copy()
+    raw_daily["date"] = pd.to_datetime(raw_daily["date"], errors="coerce").dt.normalize()
+    raw_daily[target_col] = pd.to_numeric(raw_daily[target_col], errors="coerce")
+    raw_daily = raw_daily.groupby("date")[target_col].sum().sort_index()
+    history_full = raw_daily.reindex(pd.date_range(raw_daily.index.min(), raw_daily.index.max(), freq="D"))
+    history_full.index.name = "date"
+
+    results, trained_models, cv_intervals = {}, {}, {}
+    last_fold_predictions_by_model = {}
     
     for model_name, params in models_config.items():
-        metricas_splits, tempo_total = [], 0
+        metricas_splits, residuals_by_fold, tempo_total = [], [], 0.0
         try:
             if model_name not in MODELOS_DISPONIVEIS:
                 raise ValueError(f"Modelo {model_name} não encontrado no registro.")
                 
-            wrapper = MODELOS_DISPONIVEIS[model_name]['wrapper']
-            preds_ultimo_split = None 
-
-            for split_ratio in splits:
-                split_idx = int(len(df_daily) * split_ratio)
-                train_df = df_daily.iloc[:split_idx]
-                test_df = df_daily.iloc[split_idx:]
-                
-                X_train, y_train = train_df[['date'] + features], train_df['y']
-                X_test, y_test = test_df[['date'] + features], test_df['y']
-                
+            is_prophet = model_name == "Prophet"
+            for fold_index, (train_end, validation_end) in enumerate(splits):
+                train_df = df_daily.iloc[:train_end]
+                test_df = df_daily.iloc[train_end:validation_end]
+                wrapper = copy.deepcopy(MODELOS_DISPONIVEIS[model_name]["wrapper"])
                 start_time = time.time()
-                
-                if model_name == 'Prophet':
-                    # O Prophet exige o formato ds, y. 
-                    # Passamos o X_train com a data e o y_train
-                    train_prophet = pd.DataFrame({
-                        'ds': pd.to_datetime(X_train['date']),
-                        'y': y_train.values
-                    })
-                    test_prophet = pd.DataFrame({
-                        'ds': pd.to_datetime(X_test['date'])
-                    })
-                    
-                    wrapper.train(train_prophet, y_train, params)
-                    preds = wrapper.predict(test_prophet)
+
+                if is_prophet:
+                    train_prophet = pd.DataFrame({"ds": train_df["date"], "y": train_df["y"]})
+                    wrapper.train(train_prophet, train_df["y"], dict(params))
                 else:
-                    X_train_num = X_train.drop(columns=['date'], errors='ignore')
-                    X_test_num = X_test.drop(columns=['date'], errors='ignore')
-                    wrapper.train(X_train_num, y_train, params)
-                    preds = wrapper.predict(X_test_num)
-                
+                    wrapper.train(train_df[DAILY_FEATURES], train_df["y"], dict(params))
+
+                last_train_date = pd.Timestamp(train_df["date"].max()).normalize()
+                future_dates = pd.date_range(last_train_date + pd.Timedelta(days=1), test_df["date"].max(), freq="D")
+                fold_history = history_full.loc[:last_train_date]
+                predictions = recursive_daily_predictions(
+                    wrapper.model, fold_history, future_dates, prophet=is_prophet
+                )
                 tempo_total += time.time() - start_time
-                
-                if split_ratio == 0.8:
-                    preds_ultimo_split = preds
-                
-                metricas_splits.append(calcular_metricas_completas(y_test, preds))
-            
+
+                prediction_by_date = pd.Series(predictions, index=future_dates)
+                test_predictions = prediction_by_date.reindex(pd.DatetimeIndex(test_df["date"])).to_numpy()
+                if np.isnan(test_predictions).any():
+                    raise ValueError("A validação temporal não produziu previsão para todas as datas avaliadas.")
+                metricas_splits.append(calcular_metricas_completas(test_df["y"], test_predictions))
+                residuals_by_fold.append(test_df["y"].to_numpy() - test_predictions)
+                if fold_index == len(splits) - 1:
+                    last_fold_predictions_by_model[model_name] = {
+                        "dates": pd.DatetimeIndex(test_df["date"]),
+                        "actual": test_df["y"].to_numpy(),
+                        "predicted": test_predictions,
+                    }
+
+            final_wrapper = copy.deepcopy(MODELOS_DISPONIVEIS[model_name]["wrapper"])
+            if is_prophet:
+                final_wrapper.train(
+                    pd.DataFrame({"ds": df_train_final["date"], "y": df_train_final["y"]}),
+                    df_train_final["y"],
+                    dict(params),
+                )
+            else:
+                final_wrapper.train(df_train_final[DAILY_FEATURES], df_train_final["y"], dict(params))
+
             df_metricas = pd.DataFrame(metricas_splits)
             results[model_name] = {
-                "MAE": round(df_metricas['MAE'].mean(), 2),
-                "RMSE": round(df_metricas['RMSE'].mean(), 2),
-                "R²": round(df_metricas['R²'].mean(), 4),
-                "Desvio R²": round(df_metricas['R²'].std(), 4),
-                "MAPE (%)": round(df_metricas['MAPE (%)'].mean(), 2),
-                "Viés (R$)": round(df_metricas['Viés (R$)'].mean(), 2),
-                "Acurácia (Direção)": round(df_metricas['Acurácia (Direção)'].mean(), 2),
-                "F1-Score (Dir.)": round(df_metricas['F1-Score (Dir.)'].mean(), 2),
-                "Tempo (s)": round(tempo_total, 2)
+                **{
+                    metric: round(float(df_metricas[metric].mean()), 4)
+                    for metric in df_metricas.columns
+                    if metric == "R²"
+                },
+                **{
+                    metric: round(float(df_metricas[metric].mean()), 2)
+                    for metric in df_metricas.columns
+                    if metric != "R²"
+                },
+                "Desvio R²": round(float(df_metricas["R²"].std()), 4),
+                "Desvio WAPE (%)": round(float(df_metricas["WAPE (%)"].std()), 2),
+                "Tempo (s)": round(tempo_total, 2),
             }
-            trained_models[model_name] = wrapper.model
+            cv_intervals[model_name] = empirical_residual_interval(
+                np.concatenate(residuals_by_fold)
+            )
+            trained_models[model_name] = final_wrapper.model
             
-            if preds_ultimo_split is not None:
-                dados_teste_grafico_final['Previsto_' + model_name] = preds_ultimo_split
-            
-            agora_br = get_hora_brasil()
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute('''
-                INSERT INTO training_runs (timestamp, model_name, granularity, params, mae, rmse, r2, training_time_seconds, mlflow_run_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (agora_br, model_name, 'daily', json.dumps(params), results[model_name]['MAE'], results[model_name]['RMSE'], results[model_name]['R²'], results[model_name]['Tempo (s)'], "run_id_mlflow_aqui"))
-            conn.commit()
-            conn.close()
-            
-        except Exception as e:
+        except (ValueError, TypeError, RuntimeError, ImportError, OverflowError) as e:
             results[model_name] = {'Erro': str(e)}
-            
+
+    if not last_fold_predictions_by_model:
+        failures = "; ".join(
+            f"{model_name}: {metrics['Erro']}"
+            for model_name, metrics in results.items()
+            if "Erro" in metrics
+        )
+        raise RuntimeError(
+            "Nenhum modelo foi treinado com sucesso."
+            + (f" Falhas: {failures}" if failures else "")
+        )
+
+    plot_dates = next(iter(last_fold_predictions_by_model.values()))["dates"]
+    plot_data = {"Data": plot_dates}
+    for model_name, predictions in last_fold_predictions_by_model.items():
+        if model_name not in trained_models:
+            continue
+        plot_data["Real"] = predictions["actual"]
+        plot_data[f"Previsto_{model_name}"] = predictions["predicted"]
+    dados_teste_grafico_final = pd.DataFrame(plot_data)
+    source_file = (
+        str(df_raw["source_file"].dropna().iloc[0])
+        if "source_file" in df_raw and df_raw["source_file"].notna().any()
+        else "index_1.csv"
+    )
+    source_name = os.path.splitext(os.path.basename(source_file))[0]
+    for model_name, metrics in results.items():
+        if "Erro" in metrics or model_name not in trained_models:
+            continue
+        candidate_path = os.path.join(
+            CANDIDATE_DIR, f"candidate_{uuid.uuid4().hex}.pkl"
+        )
+        joblib.dump(trained_models[model_name], candidate_path)
+        try:
+            with sqlite3.connect(DB_PATH) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO training_runs
+                    (timestamp, model_name, granularity, params, mae, rmse, r2, wape,
+                     train_through_date, holdout_end_date,
+                     training_time_seconds, mlflow_run_id, source, feature_version, model_path,
+                     cv_residual_q10, cv_residual_q90, cv_residual_count)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        get_hora_brasil(),
+                        model_name,
+                        "daily",
+                        json.dumps(models_config[model_name]),
+                        metrics["MAE"],
+                        metrics["RMSE"],
+                        metrics["R²"],
+                        metrics["WAPE (%)"],
+                        pd.Timestamp(df_train_final["date"].max()).date().isoformat(),
+                        pd.Timestamp(df_daily.iloc[-1]["date"]).date().isoformat(),
+                        metrics["Tempo (s)"],
+                        None,
+                        source_name,
+                        FEATURE_VERSION,
+                        candidate_path,
+                        cv_intervals[model_name]["lower_error"],
+                        cv_intervals[model_name]["upper_error"],
+                        cv_intervals[model_name]["samples"],
+                    ),
+                )
+        except Exception:
+            if os.path.exists(candidate_path):
+                os.remove(candidate_path)
+            raise
+
     return results, trained_models, dados_teste_grafico_final
 
 def train_and_compare_models_hourly(df_raw: pd.DataFrame, target_col: str = 'money', models_config: dict = None):
-    """Treina modelos com granularidade HORÁRIA."""
-    init_db()
-    
-    df_raw['datetime_hour'] = df_raw['datetime'].dt.floor('h')
-    df_hourly = df_raw.groupby('datetime_hour')[target_col].sum().reset_index()
-    df_hourly = df_hourly.sort_values('datetime_hour').reset_index(drop=True)
-    
-    df_hourly['date'] = df_hourly['datetime_hour'].dt.date
-    df_hourly['hour'] = df_hourly['datetime_hour'].dt.hour
-    df_hourly['day_of_week'] = df_hourly['datetime_hour'].dt.dayofweek
-    df_hourly['month'] = df_hourly['datetime_hour'].dt.month
-    df_hourly['day'] = df_hourly['datetime_hour'].dt.day
-    df_hourly['is_weekend'] = df_hourly['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
-    df_hourly['is_payday'] = df_hourly['day'].apply(lambda x: 1 if x in [5, 20] else 0)
-    
-    from src.weather_utils import merge_weather
-    df_hourly['datetime'] = df_hourly['datetime_hour']
-    df_hourly = merge_weather(df_hourly)
-    df_hourly['is_chuva'] = df_hourly['is_chuva'].fillna(0).astype(int)
-    df_hourly['temperature_2m'] = df_hourly['temperature_2m'].fillna(20.0)
-    
-    df_hourly['lag_1h'] = df_hourly[target_col].shift(1)
-    df_hourly['lag_24h'] = df_hourly[target_col].shift(24)
-    df_hourly['rolling_mean_3h'] = df_hourly[target_col].shift(1).rolling(window=3).mean()
-    df_hourly = df_hourly.dropna().reset_index(drop=True)
-    
-    df_hourly['ds'] = df_hourly['datetime_hour']
-    df_hourly['y'] = df_hourly[target_col]
+    raise ValueError(
+        "Treinamento horário desativado: os arquivos não informam o calendário de funcionamento. "
+        "Sem essa informação não é possível distinguir horas fechadas de horas com zero vendas."
+    )
 
-    splits = [0.6, 0.7, 0.8]
-    features = ['hour', 'day_of_week', 'month', 'day', 'is_weekend', 'is_payday', 'is_chuva', 'temperature_2m', 'lag_1h', 'lag_24h', 'rolling_mean_3h']
-    
-    results, trained_models = {}, {}
-    split_idx_final = int(len(df_hourly) * 0.8)
-    df_base_grafico = df_hourly.iloc[split_idx_final:].copy()
-    dados_teste_grafico_final = pd.DataFrame({'Data': df_base_grafico['datetime_hour'], 'Real': df_base_grafico['y']})
-    
-    for model_name, params in models_config.items():
-        metricas_splits, tempo_total = [], 0
-        try:
-            if model_name not in MODELOS_DISPONIVEIS:
-                raise ValueError(f"Modelo {model_name} não encontrado no registro.")
-                
-            wrapper = MODELOS_DISPONIVEIS[model_name]['wrapper']
-            preds_ultimo_split = None 
+def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', granularity: str = 'daily'):
+    """Avalia recursivamente o modelo promovido no holdout reservado."""
+    if granularity != "daily":
+        raise ValueError("Backtesting horário requer um calendário operacional validado.")
 
-            for split_ratio in splits:
-                split_idx = int(len(df_hourly) * split_ratio)
-                train_df = df_hourly.iloc[:split_idx]
-                test_df = df_hourly.iloc[split_idx:]
-                
-                X_train, y_train = train_df[features], train_df['y']
-                X_test, y_test = test_df[features], test_df['y']
-                
-                start_time = time.time()
-                
-                if model_name == 'Prophet':
-                    wrapper.train(X_train, y_train, params)
-                    preds = wrapper.predict(X_test)
-                else:
-                    wrapper.train(X_train, y_train, params)
-                    preds = wrapper.predict(X_test)
-                
-                tempo_total += time.time() - start_time
-                
-                if split_ratio == 0.8:
-                    preds_ultimo_split = preds
-                
-                metricas_splits.append(calcular_metricas_completas(y_test, preds))
-            
-            df_metricas = pd.DataFrame(metricas_splits)
-            results[model_name] = {
-                "MAE": round(df_metricas['MAE'].mean(), 2),
-                "RMSE": round(df_metricas['RMSE'].mean(), 2),
-                "R²": round(df_metricas['R²'].mean(), 4),
-                "Desvio R²": round(df_metricas['R²'].std(), 4),
-                "MAPE (%)": round(df_metricas['MAPE (%)'].mean(), 2),
-                "Viés (R$)": round(df_metricas['Viés (R$)'].mean(), 2),
-                "Acurácia (Direção)": round(df_metricas['Acurácia (Direção)'].mean(), 2),
-                "F1-Score (Dir.)": round(df_metricas['F1-Score (Dir.)'].mean(), 2),
-                "Tempo (s)": round(tempo_total, 2)
-            }
-            trained_models[model_name] = wrapper.model
-            
-            if preds_ultimo_split is not None:
-                dados_teste_grafico_final['Previsto_' + model_name] = preds_ultimo_split
-            
-            agora_br = get_hora_brasil()
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute('''
-                INSERT INTO training_runs (timestamp, model_name, granularity, params, mae, rmse, r2, training_time_seconds, mlflow_run_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (agora_br, model_name, 'hourly', json.dumps(params), results[model_name]['MAE'], results[model_name]['RMSE'], results[model_name]['R²'], results[model_name]['Tempo (s)'], "run_id_mlflow_aqui"))
-            conn.commit()
-            conn.close()
-            
-        except Exception as e:
-            results[model_name] = {'Erro': str(e)}
-            
-    return results, trained_models, dados_teste_grafico_final
-
-def backtest_model(df_raw: pd.DataFrame, target_col: str = 'money', test_size: float = 0.2, granularity: str = 'daily'):
-    """Treina o modelo de PRODUÇÃO em uma parte dos dados e prevê no resto."""
-    from src.data_loader import prepare_features_for_model
-    
     prod_model_path = os.path.join(PRD_DIR, "production_model.pkl")
-    is_prophet = False
-    
-    if os.path.exists(prod_model_path):
-        try:
-            model = joblib.load(prod_model_path)
-            if model.__class__.__name__ == 'Prophet':
-                is_prophet = True
-        except Exception:
-            pass
+    if not os.path.exists(prod_model_path):
+        raise FileNotFoundError("Nenhum modelo diário foi promovido para produção.")
+    metadata_path = os.path.join(PRD_DIR, "production_metadata.json")
+    if not os.path.exists(metadata_path):
+        raise FileNotFoundError("Metadados do modelo em produção ausentes.")
+    try:
+        model = joblib.load(prod_model_path)
+    except (OSError, EOFError, ImportError, ValueError, AttributeError, pickle.UnpicklingError) as exc:
+        raise RuntimeError("O artefato de produção está inválido ou incompatível.") from exc
+    with open(metadata_path, "r", encoding="utf-8") as file:
+        metadata = json.load(file)
+    if metadata.get("granularity") != "daily":
+        raise ValueError("O modelo em produção não possui granularidade diária.")
+    if metadata.get("feature_version") != FEATURE_VERSION:
+        raise ValueError("O modelo em produção usa um schema de features antigo.")
+    actual_source = (
+        os.path.splitext(os.path.basename(str(df_raw["source_file"].dropna().iloc[0])))[0]
+        if "source_file" in df_raw and df_raw["source_file"].notna().any()
+        else "index_1"
+    )
+    if metadata.get("source") != actual_source:
+        raise ValueError("A fonte de dados do backtest difere da fonte usada no treinamento.")
 
-    if granularity == 'daily':
-        df_daily = df_raw.groupby('date')[target_col].sum().reset_index()
-        df_daily = df_daily.sort_values('date').reset_index(drop=True)
-        
-        df_daily['day_of_week'] = df_daily['date'].dt.dayofweek
-        df_daily['month'] = df_daily['date'].dt.month
-        df_daily['day'] = df_daily['date'].dt.day
-        df_daily['is_weekend'] = df_daily['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
-        df_daily['is_payday'] = df_daily['date'].dt.day.apply(lambda x: 1 if x in [5, 20] else 0)
-        br_holidays = holidays.Brazil()
-        df_daily['is_holiday'] = df_daily['date'].dt.date.apply(lambda x: 1 if x in br_holidays else 0)
-        df_daily['lag_1'] = df_daily[target_col].shift(1)
-        df_daily['lag_7'] = df_daily[target_col].shift(7)
-        df_daily['rolling_mean_7'] = df_daily[target_col].shift(1).rolling(window=7).mean()
-        df_daily = df_daily.dropna().reset_index(drop=True)
-        
-        split_idx = int(len(df_daily) * (1 - test_size))
-        test_df = df_daily.iloc[split_idx:]
-        
-        features = ['day_of_week', 'month', 'day', 'is_weekend', 'lag_1', 'lag_7', 'rolling_mean_7', 'is_payday', 'is_holiday']
-        X_test = test_df[features]
-        y_test = test_df[target_col]
-        datas_test = test_df['date'].values
-        
-        if os.path.exists(prod_model_path):
-            model = joblib.load(prod_model_path)
-            if hasattr(model, 'feature_names_in_'):
-                features_modelo = [f for f in model.feature_names_in_ if f in features]
-            else:
-                features_modelo = features
-            preds = model.predict(X_test[features_modelo])
-        else:
-            import xgboost as xgb
-            model = xgb.XGBRegressor(n_estimators=100, learning_rate=0.1, max_depth=5, random_state=42)
-            model.fit(X_test, y_test)
-            preds = model.predict(X_test)
+    df_daily = build_daily_training_data(df_raw, target_col)
+    training_end = metadata.get("train_through_date")
+    if not training_end:
+        raise ValueError("Metadados não informam a data de corte do treinamento.")
+    last_train_date = pd.Timestamp(training_end).normalize()
+    train_df = df_daily[df_daily["date"] <= last_train_date]
+    holdout_end = metadata.get("holdout_end_date")
+    if not holdout_end:
+        raise ValueError("Metadados não informam o fim do holdout reservado.")
+    holdout_end_date = pd.Timestamp(holdout_end).normalize()
+    test_df = df_daily[
+        (df_daily["date"] > last_train_date)
+        & (df_daily["date"] <= holdout_end_date)
+    ]
+    if train_df.empty or test_df.empty:
+        raise ValueError("Não há observações suficientes antes e depois do corte registrado.")
 
-        df_resultado = pd.DataFrame({'Data': datas_test, 'Real': y_test, 'Previsto': preds}).sort_values('Data')
-    
-    else: # Hourly
-        df_raw['datetime_hour'] = df_raw['datetime'].dt.floor('h')
-        df_hourly = df_raw.groupby('datetime_hour')[target_col].sum().reset_index()
-        df_hourly = df_hourly.sort_values('datetime_hour').reset_index(drop=True)
-        
-        df_hourly['date'] = df_hourly['datetime_hour'].dt.date
-        df_hourly['hour'] = df_hourly['datetime_hour'].dt.hour
-        df_hourly['day_of_week'] = df_hourly['datetime_hour'].dt.dayofweek
-        df_hourly['month'] = df_hourly['datetime_hour'].dt.month
-        df_hourly['day'] = df_hourly['datetime_hour'].dt.day
-        df_hourly['is_weekend'] = df_hourly['day_of_week'].apply(lambda x: 1 if x >= 5 else 0)
-        df_hourly['is_payday'] = df_hourly['day'].apply(lambda x: 1 if x in [5, 20] else 0)
-        
-        from src.weather_utils import merge_weather
-        df_hourly['datetime'] = df_hourly['datetime_hour']
-        df_hourly = merge_weather(df_hourly)
-        df_hourly['is_chuva'] = df_hourly['is_chuva'].fillna(0).astype(int)
-        df_hourly['temperature_2m'] = df_hourly['temperature_2m'].fillna(20.0)
-        
-        df_hourly['lag_1h'] = df_hourly[target_col].shift(1)
-        df_hourly['lag_24h'] = df_hourly[target_col].shift(24)
-        df_hourly['rolling_mean_3h'] = df_hourly[target_col].shift(1).rolling(window=3).mean()
-        df_hourly = df_hourly.dropna().reset_index(drop=True)
-        
-        split_idx = int(len(df_hourly) * (1 - test_size))
-        test_df = df_hourly.iloc[split_idx:]
-        
-        features = ['hour', 'day_of_week', 'month', 'day', 'is_weekend', 'is_payday', 'is_chuva', 'temperature_2m', 'lag_1h', 'lag_24h', 'rolling_mean_3h']
-        X_test = test_df[features]
-        y_test = test_df[target_col]
-        datas_test = test_df['datetime_hour'].values
-        
-        if os.path.exists(prod_model_path):
-            model = joblib.load(prod_model_path)
-            if hasattr(model, 'feature_names_in_'):
-                features_modelo = [f for f in model.feature_names_in_ if f in features]
-            else:
-                features_modelo = features
-            preds = model.predict(X_test[features_modelo])
-        else:
-            import xgboost as xgb
-            model = xgb.XGBRegressor(n_estimators=100, learning_rate=0.1, max_depth=5, random_state=42)
-            model.fit(X_test, y_test)
-            preds = model.predict(X_test)
+    raw_daily = df_raw[["date", target_col]].copy()
+    raw_daily["date"] = pd.to_datetime(raw_daily["date"], errors="coerce").dt.normalize()
+    raw_daily[target_col] = pd.to_numeric(raw_daily[target_col], errors="coerce")
+    raw_daily = raw_daily.groupby("date")[target_col].sum().sort_index()
+    history = raw_daily.reindex(
+        pd.date_range(raw_daily.index.min(), last_train_date, freq="D")
+    )
+    future_dates = pd.date_range(
+        last_train_date + pd.Timedelta(days=1), test_df["date"].max(), freq="D"
+    )
+    predictions = recursive_daily_predictions(
+        model, history, future_dates, prophet=model.__class__.__name__ == "Prophet"
+    )
+    prediction_by_date = pd.Series(predictions, index=future_dates)
+    test_predictions = prediction_by_date.reindex(pd.DatetimeIndex(test_df["date"])).to_numpy()
+    if np.isnan(test_predictions).any():
+        raise ValueError("O backtest não produziu previsão para todas as datas do holdout.")
 
-        df_resultado = pd.DataFrame({'Data': datas_test, 'Real': y_test, 'Previsto': preds}).sort_values('Data')
+    result = pd.DataFrame({
+        "Data": pd.DatetimeIndex(test_df["date"]),
+        "Real": test_df["y"].to_numpy(),
+        "Previsto": test_predictions,
+    })
+    metrics = regression_metrics(result["Real"], result["Previsto"])
+    result_metrics = {
+        "mae": metrics["MAE"],
+        "rmse": metrics["RMSE"],
+        "r2": metrics["R²"],
+        "wape": metrics["WAPE (%)"],
+    }
+    if metadata.get("cv_residual_interval"):
+        lower, upper = apply_residual_interval(
+            result["Previsto"], metadata["cv_residual_interval"]
+        )
+        result["Limite inferior"] = lower
+        result["Limite superior"] = upper
+        result_metrics["interval_coverage"] = round(
+            float(
+                (
+                    (result["Real"] >= result["Limite inferior"])
+                    & (result["Real"] <= result["Limite superior"])
+                ).mean()
+                * 100
+            ),
+            2,
+        )
+        result_metrics["interval_mean_width"] = round(
+            float((result["Limite superior"] - result["Limite inferior"]).mean()), 2
+        )
+    return result, result_metrics
 
-    mae = mean_absolute_error(y_test, preds)
-    rmse = np.sqrt(mean_squared_error(y_test, preds))
-    r2 = r2_score(y_test, preds)
-
-    metricas = {'mae': round(mae, 2), 'rmse': round(rmse, 2), 'r2': round(r2, 4)}
-    return df_resultado, metricas
-
-def promote_model_to_production(model, model_name: str, run_id: int, metrics: dict):
+def promote_model_to_production(run_id: int):
     """Salva o modelo escolhido como o modelo de produção e atualiza o banco."""
+    init_db()
     prod_filepath = os.path.join(PRD_DIR, "production_model.pkl")
     meta_path = os.path.join(PRD_DIR, "production_metadata.json")
-    
-    if os.path.exists(prod_filepath):
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        old_model_path = os.path.join(OLD_DIR, f"production_model_{timestamp}.pkl")
-        shutil.move(prod_filepath, old_model_path)
+    staged_model = prod_filepath + ".tmp"
+    staged_metadata = meta_path + ".tmp"
 
-    joblib.dump(model, prod_filepath)
-    
-    metadata = {
-        "model_name": model_name,
-        "run_id": run_id,
-        "metrics": metrics,
-        "promoted_at": get_hora_brasil()
-    }
-    with open(meta_path, 'w', encoding='utf-8') as f:
-        json.dump(metadata, f, indent=4, ensure_ascii=False)
-    
-    agora_br = get_hora_brasil()
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("UPDATE training_runs SET status = 'archived' WHERE status = 'production'")
-    cursor.execute("UPDATE training_runs SET status = 'production' WHERE id = ?", (run_id,))
-    cursor.execute("INSERT INTO model_promotions (timestamp, run_id, action) VALUES (?, ?, 'promote')", (agora_br, run_id))
-    conn.commit()
-    conn.close()
-    
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            run = conn.execute(
+                "SELECT * FROM training_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if run is None:
+                raise ValueError(f"Execução de treinamento não encontrada: {run_id}")
+            if run["status"] != "candidate":
+                raise ValueError("Somente execuções candidatas podem ser promovidas.")
+            if run["granularity"] != "daily":
+                raise ValueError("A promoção está habilitada somente para modelos diários.")
+            if run["feature_version"] != FEATURE_VERSION:
+                raise ValueError("A execução foi treinada com uma versão de features incompatível.")
+            if not run["train_through_date"]:
+                raise ValueError("A execução não registra a data final de treinamento.")
+            if not run["holdout_end_date"]:
+                raise ValueError("A execução não registra o fim do holdout.")
+
+            candidate_path = run["model_path"]
+            if not candidate_path or not os.path.isfile(candidate_path):
+                raise FileNotFoundError("Artefato de candidato não encontrado.")
+            try:
+                model = joblib.load(candidate_path)
+            except (OSError, EOFError, ImportError, ValueError, AttributeError, pickle.UnpicklingError) as exc:
+                raise RuntimeError("O artefato do candidato está inválido ou incompatível.") from exc
+            metadata = {
+                "model_name": run["model_name"],
+                "run_id": run_id,
+                "metrics": {
+                    "mae": run["mae"],
+                    "rmse": run["rmse"],
+                    "r2": run["r2"],
+                    "wape": run["wape"],
+                },
+                "params": json.loads(run["params"] or "{}"),
+                "granularity": run["granularity"],
+                "source": run["source"] or "index_1",
+                "feature_version": run["feature_version"],
+                "train_through_date": run["train_through_date"],
+                "holdout_end_date": run["holdout_end_date"],
+                "cv_residual_interval": (
+                    {
+                        "coverage": 0.8,
+                        "lower_error": run["cv_residual_q10"],
+                        "upper_error": run["cv_residual_q90"],
+                        "samples": run["cv_residual_count"],
+                    }
+                    if run["cv_residual_q10"] is not None
+                    and run["cv_residual_q90"] is not None
+                    else None
+                ),
+                "promoted_at": get_hora_brasil(),
+            }
+            joblib.dump(model, staged_model)
+            with open(staged_metadata, "w", encoding="utf-8") as file:
+                json.dump(metadata, file, indent=4, ensure_ascii=False)
+
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            archived_model = os.path.join(OLD_DIR, f"production_model_{timestamp}.pkl")
+            archived_metadata = os.path.join(OLD_DIR, f"production_metadata_{timestamp}.json")
+            had_model, had_metadata = os.path.exists(prod_filepath), os.path.exists(meta_path)
+            if had_model:
+                shutil.copy2(prod_filepath, archived_model)
+            if had_metadata:
+                shutil.copy2(meta_path, archived_metadata)
+
+            replaced_model = False
+            try:
+                os.replace(staged_model, prod_filepath)
+                replaced_model = True
+                os.replace(staged_metadata, meta_path)
+                conn.execute("UPDATE training_runs SET status = 'archived' WHERE status = 'production'")
+                conn.execute(
+                    "UPDATE training_runs SET status = 'production' WHERE id = ?", (run_id,)
+                )
+                conn.execute(
+                    "INSERT INTO model_promotions (timestamp, run_id, action) VALUES (?, ?, 'promote')",
+                    (get_hora_brasil(), run_id),
+                )
+                conn.commit()
+            except (OSError, sqlite3.Error):
+                if replaced_model:
+                    if had_model:
+                        shutil.copy2(archived_model, prod_filepath)
+                    elif os.path.exists(prod_filepath):
+                        os.remove(prod_filepath)
+                if had_metadata:
+                    shutil.copy2(archived_metadata, meta_path)
+                elif os.path.exists(meta_path):
+                    os.remove(meta_path)
+                raise
+    finally:
+        for staged_path in (staged_model, staged_metadata):
+            if os.path.exists(staged_path):
+                os.remove(staged_path)
     return True
 
-def predict_stock(demand_forecast: float, lead_time_days: int, safety_stock: float) -> dict:
-    reorder_point = (demand_forecast * lead_time_days) + safety_stock
-    return {"reorder_point": reorder_point, "demand_forecast": demand_forecast, "safety_stock": safety_stock, "alert": demand_forecast < reorder_point}
+
+def restore_archived_model(archive_filename: str) -> None:
+    if os.path.basename(archive_filename) != archive_filename or not archive_filename.endswith(".pkl"):
+        raise ValueError("Nome de arquivo de rollback inválido.")
+
+    archive_path = os.path.join(OLD_DIR, archive_filename)
+    if not os.path.isfile(archive_path):
+        raise FileNotFoundError(f"Modelo arquivado não encontrado: {archive_filename}")
+    timestamp = archive_filename.removeprefix("production_model_").removesuffix(".pkl")
+    archive_metadata_path = os.path.join(OLD_DIR, f"production_metadata_{timestamp}.json")
+    if not os.path.isfile(archive_metadata_path):
+        raise FileNotFoundError("Metadados do modelo arquivado não foram encontrados.")
+
+    with open(archive_metadata_path, "r", encoding="utf-8") as file:
+        metadata = json.load(file)
+    if metadata.get("feature_version") != FEATURE_VERSION or metadata.get("granularity") != "daily":
+        raise ValueError("O modelo arquivado tem features ou granularidade incompatíveis.")
+    run_id = metadata.get("run_id")
+    try:
+        joblib.load(archive_path)
+    except (OSError, EOFError, ImportError, ValueError, AttributeError, pickle.UnpicklingError) as exc:
+        raise RuntimeError("O artefato arquivado está inválido ou incompatível.") from exc
+
+    init_db()
+    prod_filepath = os.path.join(PRD_DIR, "production_model.pkl")
+    prod_metadata_path = os.path.join(PRD_DIR, "production_metadata.json")
+    staged_model = os.path.join(PRD_DIR, f".rollback_model_{uuid.uuid4().hex}.tmp")
+    staged_metadata = os.path.join(PRD_DIR, f".rollback_metadata_{uuid.uuid4().hex}.tmp")
+
+    try:
+        shutil.copy2(archive_path, staged_model)
+        shutil.copy2(archive_metadata_path, staged_metadata)
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            run = conn.execute(
+                "SELECT * FROM training_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if run is None:
+                raise ValueError("A execução associada ao modelo arquivado não existe no registro.")
+            if (
+                run["model_name"] != metadata.get("model_name")
+                or run["granularity"] != metadata.get("granularity")
+                or run["feature_version"] != metadata.get("feature_version")
+                or run["source"] != metadata.get("source")
+                or run["holdout_end_date"] != metadata.get("holdout_end_date")
+            ):
+                raise ValueError("Os metadados arquivados não correspondem à execução registrada.")
+            if metadata.get("train_through_date") != run["train_through_date"]:
+                raise ValueError("A data de treinamento arquivada não corresponde ao registro.")
+
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            archived_model = os.path.join(OLD_DIR, f"production_model_{timestamp}.pkl")
+            archived_metadata = os.path.join(OLD_DIR, f"production_metadata_{timestamp}.json")
+            had_model, had_metadata = os.path.exists(prod_filepath), os.path.exists(prod_metadata_path)
+            if had_model:
+                shutil.copy2(prod_filepath, archived_model)
+            if had_metadata:
+                shutil.copy2(prod_metadata_path, archived_metadata)
+
+            replaced_model = False
+            try:
+                os.replace(staged_model, prod_filepath)
+                replaced_model = True
+                os.replace(staged_metadata, prod_metadata_path)
+                conn.execute("UPDATE training_runs SET status = 'archived' WHERE status = 'production'")
+                conn.execute(
+                    "UPDATE training_runs SET status = 'production' WHERE id = ?", (run_id,)
+                )
+                conn.execute(
+                    "INSERT INTO model_promotions (timestamp, run_id, action) VALUES (?, ?, 'rollback')",
+                    (get_hora_brasil(), run_id),
+                )
+                conn.commit()
+            except (OSError, sqlite3.Error):
+                if replaced_model:
+                    if had_model:
+                        shutil.copy2(archived_model, prod_filepath)
+                    elif os.path.exists(prod_filepath):
+                        os.remove(prod_filepath)
+                if had_metadata:
+                    shutil.copy2(archived_metadata, prod_metadata_path)
+                elif os.path.exists(prod_metadata_path):
+                    os.remove(prod_metadata_path)
+                raise
+    finally:
+        for staged_path in (staged_model, staged_metadata):
+            if os.path.exists(staged_path):
+                os.remove(staged_path)
+
+def predict_stock(
+    demand_per_day: float,
+    lead_time_days: int,
+    safety_stock: float,
+    stock_on_hand: float,
+) -> dict:
+    if demand_per_day < 0 or lead_time_days < 1 or safety_stock < 0 or stock_on_hand < 0:
+        raise ValueError("Demanda, estoque e segurança devem ser não negativos; lead time deve ser positivo.")
+    reorder_point = (demand_per_day * lead_time_days) + safety_stock
+    order_quantity = max(0.0, reorder_point - stock_on_hand)
+    return {
+        "reorder_point": reorder_point,
+        "demand_per_day": demand_per_day,
+        "safety_stock": safety_stock,
+        "stock_on_hand": stock_on_hand,
+        "order_quantity": order_quantity,
+        "alert": reorder_point > 0 and stock_on_hand <= reorder_point,
+    }
 
 def calcular_necessidade_estoque(df_previsao_vendas: pd.DataFrame) -> pd.DataFrame:
     necessidades = {'cafe_g': 0, 'leite_ml': 0, 'acucar_g': 0, 'copos': 0, 'tampas': 0}

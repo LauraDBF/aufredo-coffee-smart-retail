@@ -1,10 +1,17 @@
 {
-    "model_name": "Random Forest",
-    "run_id": 41,
+    "model_name": "Média por dia da semana",
+    "run_id": 44,
     "metrics": {
-        "r2": 0.1912,
-        "mae": 126.1,
-        "rmse": 161.28
+        "mae": 123.52,
+        "rmse": 160.02,
+        "r2": -0.2781,
+        "wape": 36.51
     },
-    "promoted_at": "2026-12-06 22:30:28"
+    "params": {},
+    "granularity": "daily",
+    "source": "index_1",
+    "feature_version": 3,
+    "train_through_date": "2025-02-21",
+    "holdout_end_date": "2025-03-23",
+    "promoted_at": "2026-12-07 11:00:16"
 }
