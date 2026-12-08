@@ -15,6 +15,10 @@ from src.forecasting import (
     recursive_daily_predictions,
 )
 from src.model_trainer import PRD_DIR, backtest_model
+from src.product_forecasting import (
+    InsufficientProductHistoryError,
+    forecast_product_sales,
+)
 
 
 def render():
@@ -179,6 +183,125 @@ def render():
     daily_frame = daily.rename("money").reset_index()
     latest_date = pd.Timestamp(daily.index.max()).normalize()
     age_days = (pd.Timestamp.now().normalize() - latest_date).days
+
+    st.subheader("Previsão de vendas registradas por produto")
+    try:
+        product_forecast, product_metrics = forecast_product_sales(df, horizon=30)
+    except InsufficientProductHistoryError as exc:
+        st.info(f"Previsão por produto indisponível: {exc}")
+    except ValueError as exc:
+        st.error(f"Não foi possível gerar a previsão por produto: {exc}")
+    else:
+        if age_days > MAX_FORECAST_STALENESS_DAYS:
+            st.warning(
+                f"Esta é uma projeção histórica, calculada após {latest_date:%d/%m/%Y}. "
+                "Os dados estão desatualizados e não devem orientar compras atuais."
+            )
+        else:
+            st.caption(
+                f"Estimativa para os 30 dias após {latest_date:%d/%m/%Y}, "
+                "com a fonte e o calendário de operação observados."
+            )
+        st.caption(
+            "Cada linha do CSV é contada como um registro de venda do produto; "
+            "o arquivo não contém uma coluna explícita de quantidade. "
+            "Dias sem qualquer registro continuam desconhecidos."
+        )
+
+        product_chart = go.Figure()
+        for product, product_rows in product_forecast.groupby("coffee_name"):
+            product_chart.add_trace(
+                go.Scatter(
+                    x=product_rows["date"],
+                    y=product_rows["forecast_sales_records"],
+                    mode="lines",
+                    name=product,
+                )
+            )
+        product_chart.update_layout(
+            template="plotly_white",
+            title="Estimativa diária por produto",
+            xaxis_title="Data",
+            yaxis_title="Registros de venda esperados",
+            hovermode="x unified",
+        )
+        st.plotly_chart(
+            product_chart,
+            width="stretch",
+            alt="Estimativas diárias de registros de venda para cada produto nos próximos 30 dias.",
+        )
+
+        product_totals = (
+            product_forecast.groupby("coffee_name", as_index=False)["forecast_sales_records"]
+            .sum()
+            .rename(columns={"forecast_sales_records": "estimated_sales_records_30d"})
+            .merge(product_metrics, on="coffee_name", how="left")
+            .rename(
+                columns={
+                    "coffee_name": "Produto",
+                    "estimated_sales_records_30d": "Registros estimados (30 dias)",
+                    "selected_model": "Método selecionado",
+                    "holdout_mae": "MAE no holdout",
+                    "holdout_wape_pct": "WAPE no holdout (%)",
+                    "cv_mae_weekday_mean": "MAE CV - média por dia da semana",
+                    "cv_mae_global_mean": "MAE CV - média geral",
+                }
+            )
+        )
+        st.dataframe(
+            product_totals[
+                [
+                    "Produto",
+                    "Registros estimados (30 dias)",
+                    "Método selecionado",
+                    "MAE no holdout",
+                    "WAPE no holdout (%)",
+                ]
+            ].style.format(
+                {
+                    "Registros estimados (30 dias)": "{:.1f}",
+                    "MAE no holdout": "{:.2f}",
+                    "WAPE no holdout (%)": "{:.1f}%",
+                }
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+        if product_metrics["holdout_wape_pct"].gt(50).any():
+            st.warning(
+                "O holdout temporal mostra erro relativo acima de 50% em pelo menos "
+                "um produto. Trate os valores como referência de cenário, não como "
+                "quantidades garantidas."
+            )
+
+        with st.expander("Detalhes da validação por produto"):
+            st.dataframe(
+                product_totals[
+                    [
+                        "Produto",
+                        "Método selecionado",
+                        "MAE CV - média por dia da semana",
+                        "MAE CV - média geral",
+                        "MAE no holdout",
+                        "WAPE no holdout (%)",
+                    ]
+                ].style.format(
+                    {
+                        "MAE CV - média por dia da semana": "{:.2f}",
+                        "MAE CV - média geral": "{:.2f}",
+                        "MAE no holdout": "{:.2f}",
+                        "WAPE no holdout (%)": "{:.1f}%",
+                    }
+                ),
+                hide_index=True,
+                width="stretch",
+            )
+            st.caption(
+                "A escolha entre média por dia da semana e média geral é feita "
+                "nas três janelas temporais de validação. O holdout final permanece "
+                "separado e avalia o método escolhido."
+            )
+
     if age_days > MAX_FORECAST_STALENESS_DAYS:
         st.error(
             f"Os dados terminam em {latest_date:%d/%m/%Y} ({age_days} dias atrás). "
