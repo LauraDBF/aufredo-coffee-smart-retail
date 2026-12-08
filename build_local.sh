@@ -1,67 +1,82 @@
-#!/bin/bash
+# build_local.ps1
+$ErrorActionPreference = "Stop"
 
-# =================================================================
-# Script de Build e Setup Local - Aufredo Coffee Smart Retail
-# =================================================================
-# Este script automatiza:
-# 1. Criação do ambiente virtual
-# 2. Instalação de dependências fixadas (P0.1)
-# 3. Inicialização do banco de dados local
-# 4. Execução dos testes de validação (P1.4)
-# =================================================================
+Write-Host "====================================================" -ForegroundColor Yellow
+Write-Host " Iniciando Build Local: Aufredo Coffee Smart Retail " -ForegroundColor Yellow
+Write-Host "====================================================" -ForegroundColor Yellow
 
-set -e # Aborta o script se qualquer comando falhar
-
-# Cores para o terminal
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-NC='\033[0m' # Sem cor
-
-echo -e "${YELLOW}====================================================${NC}"
-echo -e "${YELLOW} ☕ Iniciando Build Local: Aufredo Coffee Smart Retail ${NC}"
-echo -e "${YELLOW}====================================================${NC}"
-
-# 1. Verifica se o Python está instalado
-if ! command -v python3 &> /dev/null; then
-    echo -e "${RED}❌ Erro: python3 não encontrado. Instale o Python antes de continuar.${NC}"
+# 1. Verifica Python
+if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+    Write-Host "[ERROR] Erro: python nao encontrado." -ForegroundColor Red
     exit 1
-fi
+}
 
-# 2. Cria e ativa o ambiente virtual
-echo -e "\n${GREEN}[1/5] Criando e ativando ambiente virtual...${NC}"
-if [ ! -d "venv" ]; then
-    python3 -m venv venv
-else
-    echo -e "Ambiente virtual já existe. Pulando criação."
-fi
+# 2. Cria e ativa o venv
+Write-Host "`n[1/4] Criando e ativando ambiente virtual..." -ForegroundColor Green
+if (-not (Test-Path ".venv")) {
+    python -m venv .venv
+} else {
+    Write-Host "Ambiente virtual ja existe. Pulando criacao."
+}
+# No PowerShell a ativacao e diferente
+.\.venv\Scripts\Activate.ps1
 
-# Ativa o venv
-source venv/bin/activate
-
-# 3. Atualiza o pip e instala dependências
-echo -e "\n${GREEN}[2/5] Atualizando pip e instalando dependências (requirements.txt)...${NC}"
-pip install --upgrade pip
+# 3. Atualiza pip e instala dependências
+Write-Host "`n[2/4] Atualizando pip e instalando dependencias..." -ForegroundColor Green
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. Inicializa o banco de dados local
-echo -e "\n${GREEN}[3/5] Inicializando banco de dados SQLite...${NC}"
-python src/database.py create_tables
+# 4. Carga dos CSVs para o banco
+Write-Host "`n[3/4] Criando banco coffee_sales.db e carregando dados..." -ForegroundColor Green
 
-# 5. Executa os testes automatizados
-echo -e "\n${GREEN}[4/5] Executando testes automatizados (pytest)...${NC}"
-# Usa o pytest para rodar os testes de pipeline e de modelo
-if pytest tests/ -v; then
-    echo -e "${GREEN}✅ Todos os testes passaram com sucesso!${NC}"
-else
-    echo -e "${RED}❌ Atenção: Alguns testes falharam. Verifique o log acima antes de rodar a aplicação.${NC}"
-    # Não aborta o script aqui, apenas avisa, para permitir que o usuário suba a UI se quiser debuggar
-fi
+# Cria o script Python inline em um arquivo temporário
+$pyScript = @"
+import os
+import sqlite3
+import sys
+
+os.makedirs('data/local_db', exist_ok=True)
+db_path = 'data/local_db/coffee_sales.db'
+
+try:
+    from src.data_loader import load_real_data
+    conn = sqlite3.connect(db_path)
+    
+    print('[*] Carregando index_1.csv...')
+    df1 = load_real_data('index_1')
+    if not df1.empty:
+        df1.to_sql('vendas_index_1', conn, if_exists='replace', index=False)
+        print('[OK] index_1 carregado!')
+    
+    print('[*] Carregando index_2.csv...')
+    df2 = load_real_data('index_2')
+    if not df2.empty:
+        df2.to_sql('vendas_index_2', conn, if_exists='replace', index=False)
+        print('[OK] index_2 carregado!')
+    
+    conn.close()
+    print('[OK] Banco de dados criado e populado com sucesso!')
+except Exception as e:
+    print(f'[ERROR] Erro ao carregar dados: {e}')
+    sys.exit(1)
+"@
+$pyScript | Out-File -FilePath "temp_load_data.py" -Encoding utf8
+python temp_load_data.py
+Remove-Item "temp_load_data.py"
+
+# 5. Executa testes
+Write-Host "`n[4/4] Executando testes automatizados..." -ForegroundColor Green
+pytest tests/ -v
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "[OK] Todos os testes passaram com sucesso!" -ForegroundColor Green
+} else {
+    Write-Host "[WARNING] Atencao: Alguns testes falharam. Verifique o log." -ForegroundColor Red
+}
 
 # 6. Finalização
-echo -e "\n${GREEN}[5/5] Build concluído!${NC}"
-echo -e "===================================================="
-echo -e "Para iniciar a aplicação web, execute:"
-echo -e "${YELLOW}  source venv/bin/activate${NC}"
-echo -e "${YELLOW}  streamlit run app/main.py${NC}"
-echo -e "===================================================="
+Write-Host "`n[DONE] Build concluido!" -ForegroundColor Green
+Write-Host "====================================================" -ForegroundColor Green
+Write-Host "Para iniciar a aplicacao web, execute:" -ForegroundColor Yellow
+Write-Host "  .\.venv\Scripts\Activate.ps1" -ForegroundColor Yellow
+Write-Host "  streamlit run app/main.py" -ForegroundColor Yellow
+Write-Host "====================================================" -ForegroundColor Green
