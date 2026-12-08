@@ -6,7 +6,7 @@
 # Este script automatiza:
 # 1. Criação do ambiente virtual
 # 2. Instalação de dependências fixadas (P0.1)
-# 3. Carga dos CSVs de vendas para o banco de dados local (coffee_sales.db)
+# 3. Carga dos CSVs para o banco coffee_sales.db (na pasta correta)
 # 4. Execução dos testes de validação (P1.4)
 # =================================================================
 
@@ -44,30 +44,50 @@ echo -e "\n${GREEN}[2/5] Atualizando pip e instalando dependências (requirement
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. Inicializa o banco de dados de vendas e carrega os CSVs
-echo -e "\n${GREEN}[3/5] Criando banco coffee_sales.db e carregando os dados (index_1.csv e index_2.csv)...${NC}"
-# O script abaixo tenta usar o data_loader para criar o banco e carregar os dados.
-# (Ajuste a chamada da função se o seu data_loader.py usar outro nome, como 'load_data()')
+# 4. Inicializa o banco de dados carregando os CSVs (Na pasta correta!)
+echo -e "\n${GREEN}[3/5] Criando banco coffee_sales.db em data/local_db e carregando dados...${NC}"
 python -c "
 import os
-from src.data_loader import DataLoader
+import sqlite3
+import sys
 
-# Garante que a pasta data/ existe
-os.makedirs('data', exist_ok=True)
+# 1. Garante que a pasta data/local_db existe (onde o banco deve ficar)
+os.makedirs('data/local_db', exist_ok=True)
 
-# Instancia o loader (ajuste o caminho se os CSVs estiverem em outra pasta)
-loader = DataLoader()
-print('✅ Banco de dados coffee_sales.db criado e populado com sucesso!')
+# 2. Define o caminho exato do banco de vendas
+db_path = 'data/local_db/coffee_sales.db'
+
+try:
+    from src.data_loader import load_real_data
+    
+    # 3. Conecta ao banco (cria se não existir)
+    conn = sqlite3.connect(db_path)
+    
+    print('⏳ Carregando index_1.csv...')
+    df1 = load_real_data('index_1')
+    if not df1.empty:
+        df1.to_sql('vendas_index_1', conn, if_exists='replace', index=False)
+        print('✅ index_1 carregado!')
+    
+    print('⏳ Carregando index_2.csv...')
+    df2 = load_real_data('index_2')
+    if not df2.empty:
+        df2.to_sql('vendas_index_2', conn, if_exists='replace', index=False)
+        print('✅ index_2 carregado!')
+    
+    conn.close()
+    print(f'✅ Banco de dados criado e populado em: {db_path}')
+except Exception as e:
+    print(f'❌ Erro ao carregar dados: {e}')
+    sys.exit(1)
 "
 
 # 5. Executa os testes automatizados
 echo -e "\n${GREEN}[4/5] Executando testes automatizados (pytest)...${NC}"
-# Usa o pytest para rodar os testes de pipeline e de modelo
 if pytest tests/ -v; then
     echo -e "${GREEN}✅ Todos os testes passaram com sucesso!${NC}"
 else
     echo -e "${RED}❌ Atenção: Alguns testes falharam. Verifique o log acima antes de rodar a aplicação.${NC}"
-    # Não aborta o script aqui, apenas avisa, para permitir que o usuário suba a UI se quiser debuggar
 fi
 
 # 6. Finalização
