@@ -3,88 +3,160 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from src.data_loader import load_real_data
-from src.model_trainer import train_and_compare_models
+from src.model_trainer import train_and_compare_models_daily
 from src.model_registry import MODELOS_DISPONIVEIS
+from src.forecasting import (
+    MAX_FORECAST_STALENESS_DAYS,
+    build_daily_training_data,
+)
+from src.model_diagnostics import build_improvement_recommendations
 
 def render():
     st.header("🧪 Laboratório e Validação de Modelos")
     st.markdown("Treine, compare e selecione o melhor modelo para a cafeteria diretamente pela interface.")
-    
-    df = load_real_data()
+
+    source = st.selectbox(
+        "Fonte de dados (mantida separada)",
+        options=["index_1", "index_2"],
+        format_func=lambda value: f"{value}.csv",
+    )
+    df = load_real_data(source=source)
     if df.empty:
         st.warning("Sem dados.")
         return
+
+    valid_days = len(build_daily_training_data(df))
+    latest_date = pd.Timestamp(df["date"].max()).normalize()
+    age_days = (pd.Timestamp.now().normalize() - latest_date).days
+    if age_days > MAX_FORECAST_STALENESS_DAYS:
+        st.warning(
+            f"A fonte termina em {latest_date:%d/%m/%Y} ({age_days} dias atrás). "
+            "O treino ainda permite comparar o desempenho histórico, mas não gera uma "
+            "previsão operacional atual."
+        )
+
+    if source == "index_2":
+        st.warning(
+            f"index_2 tem {valid_days} dias com features válidas e permanece separado. "
+            "A fonte atual é curta para validação robusta; ela será liberada para treino somente "
+            "quando houver pelo menos 150 dias válidos."
+        )
 
     st.divider()
 
     # --- CONFIGURAÇÃO DOS MODELOS ---
     st.subheader("⚙️ Configuração dos Modelos")
-    st.markdown("Selecione os modelos e ajuste seus hiperparâmetros:")
+    
+    st.info(
+        "Treino diário. A opção horária foi desativada até existir um calendário operacional "
+        "que diferencie fechamento de ausência de vendas."
+    )
+    st.caption(
+        "Validação: três janelas temporais expansivas de 30 dias observados válidos; "
+        "o holdout final de 30 dias válidos fica reservado."
+    )
+    
+    st.markdown(
+        "Todos os modelos começam selecionados para reduzir o risco de deixar um candidato "
+        "promissor fora da comparação. Ajuste ou desmarque conforme necessário."
+    )
     
     colunas = st.columns(3)
     col_idx = 0
     configs_finais = {}
 
     help_texts = {
-        "n_estimators": "Número de árvores de decisão. Valores maiores (ex: 1000) previnem overfitting, mas deixam o treino muito mais lento.",
+        "n_estimators": "Número de árvores de decisão. Valores maiores (ex: 1000) previnem overfitting, mas deixam o treino mais lento.",
         "max_depth": "Profundidade máxima de cada árvore. Valores altos capturam padrões complexos, mas podem decorar os dados (overfitting).",
         "learning_rate": "Taxa de aprendizado. Valores menores (ex: 0.01) exigem mais árvores, mas geram modelos mais precisos.",
+        "subsample": "Fração de dados usada para treinar cada árvore. Valores menores (ex: 0.8) previnem overfitting.",
+        "colsample_bytree": "Fração de features considerada por cada árvore. Valores menores trazem mais aleatoriedade.",
+        "reg_alpha": "Regularização L1 (Lasso). Penaliza a complexidade do modelo.",
+        "reg_lambda": "Regularização L2 (Ridge). Penaliza a complexidade do modelo.",
+        "min_child_weight": "Peso mínimo em uma folha (XGBoost). Aumentar previne overfitting.",
+        "gamma": "Redução mínima de perda para criar uma nova divisão. Aumentar torna o modelo conservador.",
+        "min_child_samples": "Número mínimo de amostras em uma folha (LightGBM). Aumentar suaviza o modelo.",
+        "min_samples_split": "Número mínimo de amostras para dividir um nó. Aumentar previne overfitting.",
+        "min_samples_leaf": "Número mínimo de amostras em uma folha. Aumentar suaviza as previsões extremas.",
         "alpha": "Parâmetro de regularização. Quanto maior, mais simples o modelo fica, evitando overfitting.",
         "l1_ratio": "Usado no ElasticNet. Mistura entre Lasso (1.0) e Ridge (0.0).",
-        "seasonality_mode": "Multiplicativo é ideal para vendas que crescem proporcionalmente (ex: picos maiores com o tempo). Aditivo mantém a amplitude dos picos constante.",
-        "changepoint_prior_scale": "Aumente para permitir que o modelo mude de tendência com mais frequência. Útil para linhas achatadas."
+        "seasonality_mode": "Multiplicativo é ideal para vendas que crescem proporcionalmente. Aditivo mantém a amplitude dos picos constante.",
+        "changepoint_prior_scale": "Aumente para permitir que o modelo mude de tendência com mais frequência. Útil para linhas achatadas.",
+        "seasonality_prior_scale": "Força da sazonalidade semanal. Aumentar dá mais peso aos padrões semanais.",
+        "subsample_freq": "Frequência de bagging do LightGBM. Zero desativa o uso de subsample.",
+        "random_state": "Semente para tornar resultados aleatórios reprodutíveis."
     }
 
     for nome_modelo, info in MODELOS_DISPONIVEIS.items():
         with colunas[col_idx % 3]:
             with st.container(border=True):
-                incluir = st.checkbox(f"Incluir {nome_modelo}", value=(nome_modelo in ["Random Forest", "XGBoost"]))
+                incluir = st.checkbox(
+                    f"Incluir {nome_modelo}",
+                    value=True,
+                )
                 
                 if incluir:
-                    params = {}
+                    params = info["default_params"].copy()
                     for param_name, param_range in info['param_ranges'].items():
                         help_msg = help_texts.get(param_name, "Ajuste este hiperparâmetro.")
-                        default_val = info['default_params'].get(param_name, param_range['min'])
-                        
-                        params[param_name] = st.slider(
-                            f"{param_name} ({nome_modelo})", 
-                            min_value=param_range['min'], 
-                            max_value=param_range['max'], 
-                            value=default_val, 
-                            step=param_range['step'],
-                            help=help_msg
+                        default_val = params.get(param_name, param_range['min'])
+                        if param_name == "random_state":
+                            params[param_name] = st.number_input(
+                                f"{param_name} ({nome_modelo})",
+                                min_value=int(param_range["min"]),
+                                max_value=int(param_range["max"]),
+                                value=int(default_val),
+                                step=int(param_range["step"]),
+                                help=help_msg,
+                            )
+                        else:
+                            params[param_name] = st.slider(
+                                f"{param_name} ({nome_modelo})",
+                                min_value=param_range['min'],
+                                max_value=param_range['max'],
+                                value=default_val,
+                                step=param_range['step'],
+                                help=help_msg,
+                            )
+
+                    for param_name, options in info.get("param_options", {}).items():
+                        default_val = params.get(param_name, options[0])
+                        default_index = options.index(default_val) if default_val in options else 0
+                        params[param_name] = st.selectbox(
+                            f"{param_name} ({nome_modelo})",
+                            options=options,
+                            index=default_index,
+                            format_func=lambda value: str(value),
+                            help=help_texts.get(param_name, "Selecione o valor do hiperparâmetro."),
                         )
-                    
-                    if nome_modelo == "Prophet":
-                        params['seasonality_mode'] = st.selectbox(
-                            "Modo de Sazonalidade", 
-                            ["multiplicative", "additive"], 
-                            index=0,
-                            help=help_texts["seasonality_mode"]
-                        )
-                        params['weekly_seasonality'] = True
-                        params['yearly_seasonality'] = False
                     
                     configs_finais[nome_modelo] = params
         col_idx += 1
 
     st.markdown("---")
     
-    if st.button("🚀 Treinar e Comparar Modelos", type="primary", width='stretch'):
+    if st.button(
+        "🚀 Treinar e Comparar Modelos",
+        type="primary",
+        width='stretch',
+        disabled=(valid_days < 150),
+    ):
         if not configs_finais:
             st.warning("Selecione pelo menos um modelo para treinar.")
         else:
-            with st.spinner("Treinando modelos com features avançadas (lags)... Isso pode levar alguns segundos."):
-                results, trained_models, dados_grafico = train_and_compare_models(df, target_col='money', models_config=configs_finais)
-                
-                st.session_state['results_comparacao'] = results
-                st.session_state['trained_models'] = trained_models
-                st.session_state['dados_grafico_teste'] = dados_grafico
-                st.session_state['ultima_configuracao'] = configs_finais
-                
-                st.success("Treinamento concluído com sucesso!")
+            with st.spinner(f"Treinando modelos diários em {source}.csv..."):
+                try:
+                    results, trained_models, dados_grafico = train_and_compare_models_daily(df, target_col='money', models_config=configs_finais)
+                except (ValueError, RuntimeError) as exc:
+                    st.error(f"Treinamento não concluído: {exc}")
+                else:
+                    st.session_state['results_comparacao'] = results
+                    st.session_state['trained_models'] = trained_models
+                    st.session_state['dados_grafico_teste'] = dados_grafico
+                    st.session_state['ultima_configuracao'] = configs_finais
+                    st.session_state['source_file'] = source
+                    st.success("Treinamento concluído com sucesso!")
 
-    st.divider()
     st.divider()
 
     # --- RESULTADOS DA COMPARAÇÃO ---
@@ -104,16 +176,25 @@ def render():
                 df_results = df_results[df_results['Erro'].isna()].drop(columns=['Erro'])
         
         if not df_results.empty:
-            if 'R²' in df_results.columns:
-                df_results = df_results.sort_values('R²', ascending=False)
+            ranking_metric = st.selectbox(
+                "Métrica principal do ranking",
+                options=["WAPE (%)", "MAE", "RMSE", "R²"],
+                index=0,
+            )
+            if ranking_metric in df_results.columns:
+                df_results = df_results.sort_values(
+                    ranking_metric,
+                    ascending=(ranking_metric != "R²"),
+                    na_position="last",
+                )
             
             with st.container(border=True):
-                colunas_metricas = ['Modelo', 'MAE', 'RMSE', 'R²', 'Desvio R²', 'MAPE (%)', 'F1-Score (Dir.)', 'Tempo (s)']
+                colunas_metricas = ['Modelo', 'MAE', 'RMSE', 'R²', 'Desvio R²', 'MAPE (%)', 'WAPE (%)', 'Desvio WAPE (%)', 'F1-Score (Dir.)', 'Tempo (s)']
                 colunas_existentes = [c for c in colunas_metricas if c in df_results.columns]
                 
                 st.dataframe(
                     df_results[colunas_existentes].style.highlight_max(subset=['R²', 'F1-Score (Dir.)'], color='lightgreen')
-                                   .highlight_min(subset=['MAE', 'RMSE', 'MAPE (%)', 'Desvio R²', 'Tempo (s)'], color='lightgreen'),
+                                   .highlight_min(subset=['MAE', 'RMSE', 'MAPE (%)', 'WAPE (%)', 'Desvio R²', 'Desvio WAPE (%)', 'Tempo (s)'], color='lightgreen'),
                     width='stretch',
                     hide_index=True
                 )
@@ -124,36 +205,68 @@ def render():
             r2_teste = df_results.iloc[0]['R²']
             f1_teste = df_results.iloc[0].get('F1-Score (Dir.)', 'N/A')
             mape_teste = df_results.iloc[0]['MAPE (%)']
-            vies_teste = df_results.iloc[0]['Viés (R$)']
+            vies_teste = df_results.iloc[0].get('Viés (R$)', 'N/A')
+            config_usada = st.session_state.get('ultima_configuracao', {}).get(melhor_modelo, {})
             
             with st.container(border=True):
-                col_diag1, col_diag2, col_diag3, col_diag4 = st.columns(4)
-                col_diag1.metric("Modelo Campeão", melhor_modelo)
-                col_diag2.metric("R² (Poder Explicativo)", r2_teste)
-                col_diag3.metric("F1-Score (Direção)", f"{f1_teste}%")
-                col_diag4.metric("MAPE (Erro Percentual)", f"{mape_teste}%")
+                st.markdown(f"##### Modelo campeão: **{melhor_modelo}**")
+                col_diag1, col_diag2, col_diag3 = st.columns(3)
+                col_diag1.metric(
+                    "R² (Poder Explicativo)", r2_teste,
+                    help="Valores negativos indicam erro quadrático maior que prever a média dos valores reais daquela janela de validação."
+                )
+                col_diag2.metric(
+                    "F1-Score (Direção)", f"{f1_teste}%",
+                    help="Mede a capacidade do modelo de acertar a direção do mercado (se o faturamento vai subir ou descer). 100% é perfeito."
+                )
+                col_diag3.metric(
+                    "MAPE (Erro Percentual)", f"{mape_teste}%",
+                    help="Erro Percentual Médio. Indica o quanto o modelo erra em relação ao valor real. Quanto menor, melhor."
+                )
                 
                 st.markdown("---")
+
+                with st.expander("Hiperparâmetros configurados no treinamento", expanded=True):
+                    if config_usada:
+                        st.json(config_usada)
+                        st.caption(
+                            "Valores selecionados na interface e passados ao modelo. "
+                            "Padrões internos da biblioteca podem existir além destes."
+                        )
+                    elif melhor_modelo in {
+                        "Naive (dia anterior)",
+                        "Média do treino",
+                        "Média por dia da semana",
+                        "Naive sazonal (7 dias)",
+                    }:
+                        st.info(
+                            "Este baseline é uma regra de referência e não possui "
+                            "hiperparâmetros configuráveis."
+                        )
+                    else:
+                        st.warning(
+                            "A configuração desta execução não está disponível na "
+                            "sessão. Treine e compare novamente para exibir os "
+                            "hiperparâmetros usados."
+                        )
                 
                 if r2_teste < 0:
                     st.error(f"""
-                    🚨 **Diagnóstico Crítico:** O modelo está com R² negativo. Isso significa que ele está errando mais do que se simplesmente chutássemos a média histórica.
+                    🚨 **Diagnóstico Crítico:** O R² está negativo. O erro quadrático foi maior que a referência que prevê a média dos valores reais em cada janela avaliada.
                     
-                    **O que isso indica?** Pode haver muitos outliers nos dados ou o modelo escolhido não é adequado para este tipo de série temporal.
+                    **O que fazer?** Compare o WAPE com as baselines e verifique as datas com maiores erros antes de promover o modelo.
                     """)
                 elif r2_teste < 0.3:
                     st.warning(f"""
-                    ⚠️ **Diagnóstico de Alerta:** O modelo tem um baixo poder explicativo (R² de **{r2_teste}**), mas está conseguindo capturar a direção do mercado (F1-Score de **{f1_teste}%**).
+                    ⚠️ **Diagnóstico de Alerta:** O modelo tem baixo poder explicativo (R² de **{r2_teste}**). O viés médio foi de **R$ {vies_teste}**.
                     
-                    **O que isso indica?** O modelo acerta se vai subir ou descer, mas erra a magnitude (o valor em Reais). Note que o viés atual é de **R$ {vies_teste}**.
-                    
-                    **Próximo passo:** Tente ajustar os hiperparâmetros abaixo ou trocar o algoritmo.
+                    Consulte as recomendações abaixo e compare as métricas com as baselines antes de selecionar um modelo.
                     """)
                 else:
                     st.success(f"""
-                    ✅ **Diagnóstico Saudável:** O modelo demonstra um bom poder explicativo (R² de **{r2_teste}**) e uma direção assertiva (F1-Score de **{f1_teste}%**).
-                    
-                    **O que isso indica?** O modelo está pronto para ser promovido para produção e começar a guiar as decisões da cafeteria!
+                    ✅ **Resultado promissor na validação temporal:** R² de **{r2_teste}** e F1 de direção de **{f1_teste}%**.
+
+                    Isso não aprova automaticamente o modelo para produção. Confira o holdout final, as métricas de negócio e as premissas do calendário antes da promoção.
                     """)
             
             # --- VISUALIZAÇÃO COMPARATIVA ---
@@ -204,71 +317,17 @@ def render():
                 )
                 st.plotly_chart(fig_comp, width='stretch')
 
-                # --- LEITURA INTELIGENTE DO GRÁFICO ---
                 st.markdown("#### 🧠 Leitura do Backtesting Visual")
-                
-                melhor_modelo_nome = df_results.iloc[0]['Modelo']
-                melhor_r2 = df_results.iloc[0]['R²']
-                config_usada = st.session_state.get('ultima_configuracao', {}).get(melhor_modelo_nome, {})
-                
-                desvio_r2 = df_results.iloc[0].get('Desvio R²', 'N/A')
-                tempo_treino = df_results.iloc[0].get('Tempo (s)', 'N/A')
-
-                texto_analise = f"""
-                Ao analisar o gráfico comparativo, fica evidente que o **{melhor_modelo_nome}** foi o que melhor conseguiu capturar as oscilações da linha preta (Real), com um R² médio de **{melhor_r2}** e um tempo de treino de **{tempo_treino}s**.
-                
-                **Análise de Estabilidade (Múltiplos Splits):**
-                O modelo foi testado em 3 janelas de tempo diferentes. O Desvio Padrão do R² foi de **{desvio_r2}**. 
-                *   Se o desvio for baixo (ex: < 0.05), o modelo é **confiável** e mantém a performance no tempo.
-                *   Se o desvio for alto (ex: > 0.10), o modelo é **instável** (foi bem em um período e mal em outro).
-                
-                **O que fazer para melhorar?**
-                """
-                st.info(texto_analise)
-
-                # --- SUGESTÕES DE AJUSTE DE PARÂMETROS ---
-                if melhor_modelo_nome in ["Random Forest", "XGBoost", "Gradient Boosting", "LightGBM"]:
-                    st.markdown("**Ajuste Fino Sugerido (válido para modelos baseados em árvore):**")
-                    
-                    max_depth_atual = config_usada.get('max_depth', 'N/A')
-                    n_estimators_atual = config_usada.get('n_estimators', 'N/A')
-                    lr_atual = config_usada.get('learning_rate', 'N/A')
-                    
-                    col_sug1, col_sug2 = st.columns(2)
-                    
-                    with col_sug1:
-                        st.warning(f"""
-                        **⚠️ Overfitting (Linhas serrilhadas):**
-                        *   **max_depth:** Você usou **`{max_depth_atual}`**. Tente reduzir para **`{max(3, int(max_depth_atual) - 2) if isinstance(max_depth_atual, (int, float)) else 5}`**.
-                        *   **n_estimators:** Você usou **`{n_estimators_atual}`**. Tente aumentar para **`{int(n_estimators_atual) + 100 if isinstance(n_estimators_atual, (int, float)) else 300}`**.
-                        """)
-                    with col_sug2:
-                        # Verifica se o modelo tem learning_rate (ignora se for Random Forest)
-                        sugestao_lr = ""
-                        if 'learning_rate' in config_usada:
-                            sugestao_lr = f"*   **learning_rate:** Você usou **`{lr_atual}`**. Tente diminuir para **`{round(float(lr_atual) / 2, 2) if isinstance(lr_atual, (int, float)) else 0.05}`**."
-                        else:
-                            sugestao_lr = "*   **learning_rate:** Não se aplica a este modelo (Random Forest não usa taxa de aprendizado)."
-
-                        st.warning(f"""
-                        **⚠️ Underfitting (Linhas achatadas):**
-                        *   **max_depth:** Você usou **`{max_depth_atual}`**. Tente aumentar para **`{min(20, int(max_depth_atual) + 3) if isinstance(max_depth_atual, (int, float)) else 8}`**.
-                        {sugestao_lr}
-                        """)
-                
-                elif melhor_modelo_nome == "Prophet":
-                    st.markdown("**Ajuste Fino Sugerido (Prophet):**")
-                    st.warning("""
-                    **⚠️ O modelo previu uma linha reta/achatada:**
-                    *   **Ação:** Aumente o **`changepoint_prior_scale`**. Isso permite que o modelo mude de direção com mais frequência.
-                    *   **Ação:** Verifique se o modo de sazonalidade está como **`multiplicative`** (ele lida melhor com picos que crescem).
-                    *   **Nota:** O Prophet não usa as features de lags, por isso pode ter mais dificuldade neste dataset específico.
-                    """)
-                
-                elif melhor_modelo_nome in ["Regressão Linear", "Ridge (L2)", "ElasticNet (Linear)"]:
-                    st.markdown("**Ajuste Fino Sugerido (Modelos Lineares):**")
-                    st.warning("""
-                    **⚠️ O modelo previu uma linha reta:**
-                    *   A linha reta indica que ele não está capturando a sazonalidade (fins de semana). 
-                    *   **Ação:** Ajuste o **`alpha`** ou o **`l1_ratio`**. Se quiser capturar os picos, troque para **`XGBoost`** ou **`Random Forest`**.
-                    """)
+                st.caption(
+                    f"A leitura abaixo corresponde a **{melhor_modelo}**, "
+                    "selecionado pela métrica principal escolhida no ranking."
+                )
+                st.markdown("**O que fazer para melhorar?**")
+                recomendacoes = build_improvement_recommendations(
+                    melhor_modelo,
+                    df_results.iloc[0].to_dict(),
+                    config_usada,
+                    source_age_days=age_days,
+                )
+                for recomendacao in recomendacoes:
+                    st.markdown(f"- {recomendacao}")

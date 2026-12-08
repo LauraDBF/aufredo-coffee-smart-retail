@@ -2,17 +2,37 @@
 import streamlit as st
 import sys
 import os
+import base64
 import json
 import joblib
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-st.set_page_config(page_title="Auredo Coffee Smart Retail", layout="wide")
 
-# Adiciona a Logo
+# Caminho da Logo
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 logo_path = os.path.join(BASE_DIR, "logo-cafeteria-Aufredo.png")
+
+# --- CONFIGURAÇÃO DA PÁGINA E FAVICON ---
+st.set_page_config(
+    page_title="Aufredo Coffee Smart Retail", 
+    page_icon=logo_path, # <--- Coloca a logo na aba do navegador
+    layout="wide"
+)
+
 if os.path.exists(logo_path):
-    st.logo(logo_path, size="large")
+    # Lê a imagem e converte para Base64 para o HTML
+    with open(logo_path, "rb") as f:
+        img_base64 = base64.b64encode(f.read()).decode()
+    
+    # Cria um bloco HTML para a logo ficar grande e centralizada
+    st.sidebar.markdown(
+        f"""
+        <div style="display: flex; justify-content: center; align-items: center; margin-top: -20px; margin-bottom: 20px;">
+            <img src="data:image/png;base64,{img_base64}" style="width: 180px; height: auto;" alt="Logo Aufredo">
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
 
 # --- ESTADO GLOBAL (Carrega o modelo) ---
 # Função para carregar o modelo (reutilizada no botão de recarregar)

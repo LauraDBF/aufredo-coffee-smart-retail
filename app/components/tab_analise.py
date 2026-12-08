@@ -4,6 +4,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import pandas as pd
 from src.data_loader import load_real_data
+from src.sales_analytics import build_daily_peak_profile
 
 def render():
     st.header("🔬 Análise Profunda de Comportamento")
@@ -30,12 +31,17 @@ def render():
             ordem_dias = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
             dias_pt = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
             
-            vendas_dia = df.groupby('day_of_week')['money'].sum().reindex(ordem_dias).reset_index()
-            vendas_dia['dia_pt'] = dias_pt
+            totais_diarios = df.groupby(df["date"].dt.normalize())["money"].sum()
+            medias_dia = totais_diarios.groupby(totais_diarios.index.dayofweek).mean()
+            vendas_dia = pd.DataFrame({
+                "day_of_week": ordem_dias,
+                "money": medias_dia.reindex(range(7)).to_numpy(),
+            })
+            vendas_dia["dia_pt"] = dias_pt
             
             fig_dias = px.bar(
                 vendas_dia, x='dia_pt', y='money', 
-                title="Faturamento por Dia da Semana",
+                title="Faturamento Médio por Dia Observado da Semana",
                 template="plotly_white", color_discrete_sequence=["#6F4E37"]
             )
             fig_dias.update_layout(yaxis_title=None, xaxis_title=None)
@@ -47,7 +53,7 @@ def render():
             # Insight Dinâmico
             dia_top = vendas_dia.loc[vendas_dia['money'].idxmax()]
             dia_pior = vendas_dia.loc[vendas_dia['money'].idxmin()]
-            st.success(f"💡 **Insight:** O melhor dia é **{dia_top['dia_pt']}** (R$ {dia_top['money']:,.0f}) e o mais fraco é **{dia_pior['dia_pt']}** (R$ {dia_pior['money']:,.0f}).")
+            st.success(f"💡 **Insight:** Entre os dias com registros, a maior média é **{dia_top['dia_pt']}** (R$ {dia_top['money']:,.0f}) e a menor é **{dia_pior['dia_pt']}** (R$ {dia_pior['money']:,.0f}).")
 
     with col2:
         with st.container(border=True):
@@ -75,7 +81,85 @@ def render():
     st.divider()
 
     # ==========================================
-    # BLOCO 2: EVOLUÇÃO DO TOP 5
+    # BLOCO 2: DIAS DE PICO
+    # ==========================================
+    st.subheader("O que diferencia os dias de pico?")
+    daily_profile, peak_comparison, peak_threshold = build_daily_peak_profile(df)
+    st.caption(
+        f"Considera pico o dia observado com faturamento no percentil 90 ou acima "
+        f"(limiar: R$ {peak_threshold:,.2f}). Dias sem transações não são tratados como zero. "
+        "Esta é uma análise descritiva, não um sinal para prever a data de um pico."
+    )
+
+    fig_peaks = px.scatter(
+        daily_profile,
+        x="transacoes",
+        y="faturamento",
+        color="tipo_dia",
+        hover_data={
+            "date": "|%d/%m/%Y",
+            "ticket_medio": ":.2f",
+            "is_peak": False,
+        },
+        color_discrete_map={
+            "Demais dias": "#A67B5B",
+            "Dias de pico (P90+)": "#6F4E37",
+        },
+        title="Faturamento diário versus número de transações",
+        labels={
+            "transacoes": "Transações no dia",
+            "faturamento": "Faturamento (R$)",
+            "tipo_dia": "Grupo",
+            "date": "Data",
+            "ticket_medio": "Ticket médio (R$)",
+        },
+        template="plotly_white",
+    )
+    fig_peaks.add_hline(
+        y=peak_threshold,
+        line_dash="dash",
+        line_color="#6F4E37",
+        annotation_text="Limiar P90",
+    )
+    st.plotly_chart(fig_peaks, width="stretch")
+
+    with st.expander("Comparação entre dias de pico e demais dias"):
+        st.dataframe(
+            peak_comparison.style.format(
+                {
+                    "faturamento_medio": "R$ {:.2f}",
+                    "ticket_medio": "R$ {:.2f}",
+                    "transacoes_medias": "{:.1f}",
+                }
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+
+    top_peak_days = daily_profile.nlargest(10, "faturamento")[
+        ["date", "dia_semana", "transacoes", "faturamento", "ticket_medio"]
+    ].rename(
+        columns={
+            "date": "Data",
+            "dia_semana": "Dia da semana",
+            "transacoes": "Transações",
+            "faturamento": "Faturamento",
+            "ticket_medio": "Ticket médio",
+        }
+    )
+    with st.expander("Ver os 10 maiores faturamentos diários"):
+        st.dataframe(
+            top_peak_days.style.format(
+                {"Faturamento": "R$ {:.2f}", "Ticket médio": "R$ {:.2f}"}
+            ),
+            hide_index=True,
+            width="stretch",
+        )
+
+    st.divider()
+
+    # ==========================================
+    # BLOCO 3: EVOLUÇÃO DO TOP 5
     # ==========================================
     st.subheader("Os cafés mais amados mudam com o tempo?")
     
@@ -107,7 +191,7 @@ def render():
     st.divider()
 
     # ==========================================
-    # BLOCO 3: HORÁRIO DE PICO POR MÊS
+    # BLOCO 4: HORÁRIO DE PICO POR MÊS
     # ==========================================
     st.subheader("Análise de Horário de Pico Mês a Mês")
     

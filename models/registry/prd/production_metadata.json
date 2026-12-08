@@ -1,10 +1,23 @@
 {
-    "model_name": "Random Forest",
-    "run_id": 27,
+    "model_name": "Naive (dia anterior)",
+    "run_id": 69,
     "metrics": {
-        "r2": 0.1833,
-        "mae": 127.49,
-        "rmse": 161.54
+        "mae": 204.65,
+        "rmse": 238.04,
+        "r2": -1.818,
+        "wape": 60.95
     },
-    "promoted_at": "2026-12-06 14:10:45"
+    "params": {},
+    "granularity": "daily",
+    "source": "index_1",
+    "feature_version": 3,
+    "train_through_date": "2025-02-21",
+    "holdout_end_date": "2025-03-23",
+    "cv_residual_interval": {
+        "coverage": 0.8,
+        "lower_error": -299.78000000000003,
+        "upper_error": 349.0620000000004,
+        "samples": 90
+    },
+    "promoted_at": "2026-12-08 08:08:08"
 }

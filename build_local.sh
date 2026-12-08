@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # =================================================================
-# Script de Build e Setup Local - Auredo Coffee Smart Retail
+# Script de Build e Setup Local - Aufredo Coffee Smart Retail
 # =================================================================
 # Este script automatiza:
 # 1. Criação do ambiente virtual
@@ -19,7 +19,7 @@ RED='\033[0;31m'
 NC='\033[0m' # Sem cor
 
 echo -e "${YELLOW}====================================================${NC}"
-echo -e "${YELLOW} ☕ Iniciando Build Local: Auredo Coffee Smart Retail ${NC}"
+echo -e "${YELLOW} ☕ Iniciando Build Local: Aufredo Coffee Smart Retail ${NC}"
 echo -e "${YELLOW}====================================================${NC}"
 
 # 1. Verifica se o Python está instalado

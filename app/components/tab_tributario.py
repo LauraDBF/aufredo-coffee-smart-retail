@@ -5,31 +5,53 @@ import plotly.graph_objects as go
 
 def render():
     st.header("💰 Planejamento Tributário e Fiscal")
-    st.markdown("Simule regimes, entenda o impacto dos impostos e planeje o fluxo de caixa.")
+    st.markdown("Faça simulações indicativas com alíquotas e custos informados pelo usuário.")
+    st.warning(
+        "Esta tela não calcula tributos oficiais: alíquotas, anexos, faixas e deduções dependem "
+        "do enquadramento fiscal e devem ser validados com um profissional contábil."
+    )
     
     st.divider()
 
     # --- INTEGRAÇÃO: PUXANDO O FATURAMENTO DA PREVISÃO ---
-    faturamento_padrao = st.session_state.get('faturamento_previsto_30d', 50000.0)
+    forecast_revenue = st.session_state.get("faturamento_previsto_30d")
+    faturamento_padrao = forecast_revenue if forecast_revenue is not None else 0.0
     
     st.subheader("⚖️ Comparador de Regimes Tributários")
-    st.caption("💡 **Insight:** O valor abaixo foi preenchido automaticamente com base na sua previsão de faturamento para os próximos 30 dias. Você pode ajustá-lo se quiser.")
+    if forecast_revenue is None:
+        st.info("Sem previsão atual disponível. Informe manualmente o faturamento para simular os cenários.")
+    else:
+        st.caption("O valor foi preenchido com a previsão disponível para os próximos 30 dias e pode ser ajustado.")
     
     col_sim1, col_sim2 = st.columns(2)
     
     with col_sim1:
         faturamento_mensal = st.number_input(
             "Faturamento Previsto (R$)", 
+            min_value=0.0,
             value=float(faturamento_padrao), 
             step=1000.0,
             format="%.2f"
         )
-        custos_operacionais = st.number_input("Custos Operacionais (R$)", value=20000.0, step=1000.0)
+        custos_operacionais = st.number_input(
+            "Custos Operacionais (R$)", min_value=0.0, value=0.0, step=1000.0
+        )
         
     with col_sim2:
-        # Exemplo simplificado de alíquotas
-        aliquota_simples = 0.06 # 6% (Anexo I - Comércio)
-        aliquota_presumido = 0.133 # 13.3% (IRPJ + CSLL + PIS + COFINS + ISS)
+        aliquota_simples = st.number_input(
+            "Alíquota efetiva simulada — regime A (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=6.0,
+            step=0.5,
+        ) / 100
+        aliquota_presumido = st.number_input(
+            "Alíquota efetiva simulada — regime B (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=13.3,
+            step=0.5,
+        ) / 100
         
         imposto_simples = faturamento_mensal * aliquota_simples
         lucro_simples = faturamento_mensal - custos_operacionais - imposto_simples
@@ -58,14 +80,22 @@ def render():
     st.subheader("📉 Ponto de Equilíbrio (Break-even)")
     st.caption("Descubra qual é o faturamento mínimo necessário para cobrir custos e impostos (usando o regime de 6%).")
     
-    margem_liquida = 0.20 # Supondo 20% de margem
-    break_even = custos_operacionais / margem_liquida 
+    margem_liquida = st.number_input(
+        "Margem líquida estimada (%)",
+        min_value=1.0,
+        max_value=100.0,
+        value=20.0,
+        step=1.0,
+    ) / 100
+    break_even = custos_operacionais / margem_liquida
     
     col_be1, col_be2 = st.columns(2)
     col_be1.metric("Faturamento Mínimo para Lucro", f"R$ {break_even:,.2f}")
     col_be2.metric("Faturamento Atual (Previsto)", f"R$ {faturamento_mensal:,.2f}")
     
-    if faturamento_mensal < break_even:
+    if custos_operacionais == 0:
+        st.info("Informe custos operacionais para calcular margem de segurança; com custo zero, o ponto de equilíbrio é R$ 0,00.")
+    elif faturamento_mensal < break_even:
         st.warning(f"⚠️ **Atenção!** Seu faturamento previsto está abaixo do ponto de equilíbrio. Você está operando no prejuízo.")
     else:
         margem_seguranca = ((faturamento_mensal / break_even) - 1) * 100

@@ -1,4 +1,6 @@
+from sklearn.pipeline import make_pipeline
 from sklearn.linear_model import LinearRegression, Ridge, ElasticNet
+from sklearn.preprocessing import StandardScaler
 from src.models.base_model import BaseModel
 
 class LinearModelWrapper(BaseModel):
@@ -7,14 +9,17 @@ class LinearModelWrapper(BaseModel):
         self.model = None
 
     def train(self, X_train, y_train, params):
-        # O X_train já chega limpo, sem a coluna 'date'
+        params = dict(params)
         if self.model_type == 'linear':
-            self.model = LinearRegression(**params)
+            self.model = make_pipeline(StandardScaler(), LinearRegression(**params))
         elif self.model_type == 'ridge':
-            self.model = Ridge(**params)
+            self.model = make_pipeline(StandardScaler(), Ridge(**params))
         elif self.model_type == 'elasticnet':
-            self.model = ElasticNet(**params)
-            
+            params.setdefault('random_state', 42)
+            self.model = make_pipeline(StandardScaler(), ElasticNet(**params))
+        else:
+            raise ValueError(f"Tipo de modelo linear não suportado: {self.model_type}")
+
         self.model.fit(X_train, y_train)
 
     def predict(self, X_test):
