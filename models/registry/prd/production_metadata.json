@@ -1,11 +1,11 @@
 {
-    "model_name": "Naive (dia anterior)",
-    "run_id": 69,
+    "model_name": "Média do treino",
+    "run_id": 100,
     "metrics": {
-        "mae": 204.65,
-        "rmse": 238.04,
-        "r2": -1.818,
-        "wape": 60.95
+        "mae": 124.95,
+        "rmse": 160.81,
+        "r2": -0.2873,
+        "wape": 37.02
     },
     "params": {},
     "granularity": "daily",
@@ -15,9 +15,9 @@
     "holdout_end_date": "2025-03-23",
     "cv_residual_interval": {
         "coverage": 0.8,
-        "lower_error": -299.78000000000003,
-        "upper_error": 349.0620000000004,
+        "lower_error": -131.68720715713658,
+        "upper_error": 296.584615416821,
         "samples": 90
     },
-    "promoted_at": "2026-12-08 08:08:08"
+    "promoted_at": "2026-12-08 12:30:52"
 }

@@ -65,7 +65,10 @@ O repositório não implementa Airflow, MLflow Tracking, Grafana, Snowflake, Pos
 ### 1. Setup Automatizado (Recomendado)
 
 Execute o script de build local. Ele criará o ambiente virtual, instalará as dependências, criará as tabelas no banco SQLite e rodará a suíte de testes.
-
+    ```bash
+    python build_local.py
+    ´´´
+#Para Mac ou Linux (opcional, via terminal):
     chmod +x build_local.sh
     ./build_local.sh
 
