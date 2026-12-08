@@ -172,8 +172,6 @@ pytest tests/ -v
 ### 📚 Documentação Adicional
 
 Para mais detalhes, consulte:
-- [QUICKSTART.md](./QUICKSTART.md) - Guia rápido de início
-- [CORRECTIONS.md](./CORRECTIONS.md) - Histórico de correções implementadas
 - [docs/arquitetura.md](./docs/arquitetura.md) - Arquitetura do sistema
 
 ## 🧪 O Fluxo de Trabalho (MLOps)
