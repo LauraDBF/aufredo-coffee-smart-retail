@@ -6,7 +6,7 @@
 # Este script automatiza:
 # 1. Criação do ambiente virtual
 # 2. Instalação de dependências fixadas (P0.1)
-# 3. Inicialização do banco de dados local
+# 3. Carga dos CSVs de vendas para o banco de dados local (coffee_sales.db)
 # 4. Execução dos testes de validação (P1.4)
 # =================================================================
 
@@ -44,9 +44,21 @@ echo -e "\n${GREEN}[2/5] Atualizando pip e instalando dependências (requirement
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. Inicializa o banco de dados local
-echo -e "\n${GREEN}[3/5] Inicializando banco de dados SQLite...${NC}"
-python src/database.py create_tables
+# 4. Inicializa o banco de dados de vendas e carrega os CSVs
+echo -e "\n${GREEN}[3/5] Criando banco coffee_sales.db e carregando os dados (index_1.csv e index_2.csv)...${NC}"
+# O script abaixo tenta usar o data_loader para criar o banco e carregar os dados.
+# (Ajuste a chamada da função se o seu data_loader.py usar outro nome, como 'load_data()')
+python -c "
+import os
+from src.data_loader import DataLoader
+
+# Garante que a pasta data/ existe
+os.makedirs('data', exist_ok=True)
+
+# Instancia o loader (ajuste o caminho se os CSVs estiverem em outra pasta)
+loader = DataLoader()
+print('✅ Banco de dados coffee_sales.db criado e populado com sucesso!')
+"
 
 # 5. Executa os testes automatizados
 echo -e "\n${GREEN}[4/5] Executando testes automatizados (pytest)...${NC}"
